@@ -891,7 +891,7 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 continue;
             }
 
-            if key.code == KeyCode::Char('~') && key.modifiers.contains(KeyModifiers::SHIFT) {
+            if key.code == KeyCode::Char('~') {
                 app.chat_history_open = !app.chat_history_open;
                 if !app.chat_history_open && matches!(app.focus, Focus::Sidebar) {
                     app.focus = Focus::Input;
