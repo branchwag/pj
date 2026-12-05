@@ -7,6 +7,7 @@ use log::info;
 use pj::*;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::sync::RwLock;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 
@@ -96,9 +97,10 @@ async fn handle_chat(
     req: web::Json<ChatRequest>,
     pool: web::Data<DbPool>,
     event_tx: web::Data<broadcast::Sender<ChatChange>>,
+    model_data: web::Data<RwLock<String>>,
 ) -> Result<HttpResponse> {
     let ollama_url = ollama_url();
-    let model = model_name();
+    let model = current_model(&model_data)?;
     let message = req.message.clone();
     let chat_id = req.chat_id;
     let pool = pool.get_ref().clone();
@@ -300,9 +302,10 @@ async fn handle_tool_chat(
     req: web::Json<ToolChatRequest>,
     pool: web::Data<DbPool>,
     event_tx: web::Data<broadcast::Sender<ChatChange>>,
+    model_data: web::Data<RwLock<String>>,
 ) -> Result<HttpResponse> {
     let ollama_url = ollama_url();
-    let model = model_name();
+    let model = current_model(&model_data)?;
     let message = req.message.clone();
     let images = req.images.clone();
     let pool = pool.get_ref().clone();
@@ -361,9 +364,10 @@ async fn handle_tool_confirm(
     req: web::Json<ToolConfirmRequest>,
     pool: web::Data<DbPool>,
     event_tx: web::Data<broadcast::Sender<ChatChange>>,
+    model_data: web::Data<RwLock<String>>,
 ) -> Result<HttpResponse> {
     let ollama_url = ollama_url();
-    let model = model_name();
+    let model = current_model(&model_data)?;
     let pool = pool.get_ref().clone();
     let chat_id = req.chat_id;
 
@@ -459,8 +463,60 @@ async fn handle_events(
         ))
 }
 
-async fn health() -> Result<HttpResponse> {
-    Ok(HttpResponse::Ok().json(serde_json::json!({"status": "ok"})))
+fn current_model(model_data: &web::Data<RwLock<String>>) -> Result<String> {
+    model_data
+        .read()
+        .map_err(|e| actix_web::error::ErrorInternalServerError(e.to_string()))
+        .map(|model| model.clone())
+}
+
+async fn handle_get_model(model_data: web::Data<RwLock<String>>) -> Result<HttpResponse> {
+    let model = current_model(&model_data)?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({"model": model})))
+}
+
+async fn handle_list_models(model_data: web::Data<RwLock<String>>) -> Result<HttpResponse> {
+    let ollama_url = ollama_url();
+    let mut models = fetch_models(&ollama_url)
+        .await
+        .map_err(actix_web::error::ErrorInternalServerError)?;
+    let current = current_model(&model_data)?;
+    if !models.iter().any(|model| model == &current) {
+        models.insert(0, current.clone());
+    }
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "model": current,
+        "models": models,
+    })))
+}
+
+#[derive(Deserialize)]
+struct SetModelRequest {
+    model: String,
+}
+
+async fn handle_set_model(
+    req: web::Json<SetModelRequest>,
+    model_data: web::Data<RwLock<String>>,
+) -> Result<HttpResponse> {
+    let model = req.model.trim().to_string();
+    if model.is_empty() {
+        return Ok(HttpResponse::BadRequest()
+            .json(serde_json::json!({"error": "model must not be empty"})));
+    }
+    model_data
+        .write()
+        .map_err(|e| actix_web::error::ErrorInternalServerError(e.to_string()))?
+        .clone_from(&model);
+    Ok(HttpResponse::Ok().json(serde_json::json!({"ok": true, "model": model})))
+}
+
+async fn health(model_data: web::Data<RwLock<String>>) -> Result<HttpResponse> {
+    let model = current_model(&model_data)?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "status": "ok",
+        "model": model,
+    })))
 }
 
 #[actix_web::main]
@@ -482,6 +538,7 @@ async fn main() -> std::io::Result<()> {
 
     let pool_data = web::Data::new(pool);
     let event_tx_data = web::Data::new(event_tx);
+    let model_data = web::Data::new(RwLock::new(model));
 
     HttpServer::new(move || {
         let cors = Cors::default()
@@ -493,6 +550,7 @@ async fn main() -> std::io::Result<()> {
         App::new()
             .app_data(pool_data.clone())
             .app_data(event_tx_data.clone())
+            .app_data(model_data.clone())
             .wrap(cors)
             .wrap(DefaultHeaders::new().add(("Cache-Control", "no-store")))
             .route("/api/chat", web::post().to(handle_chat))
@@ -506,6 +564,9 @@ async fn main() -> std::io::Result<()> {
             .route("/api/chats/{id}/pending-tools", web::get().to(handle_get_pending_tools))
             .route("/api/events", web::get().to(handle_events))
             .route("/api/write-file", web::post().to(handle_write_file))
+            .route("/api/model", web::get().to(handle_get_model))
+            .route("/api/model", web::put().to(handle_set_model))
+            .route("/api/models", web::get().to(handle_list_models))
             .route("/health", web::get().to(health))
             .service(fs::Files::new("/", "./static").index_file("index.html"))
     })

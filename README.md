@@ -2,7 +2,7 @@
 
 🎵 *Lift up the receiver, I'll make you a believer* 🎵
 
-A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain terminal) drive the same shared agent engine and the same SQLite database, so you can start a task in the browser, approve its tool calls from the terminal, and pick any chat back up in either surface. Inference runs through Ollama — fully offline with a local model, or via Ollama's cloud tier for bigger coding models. All static assets are bundled locally.
+A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain terminal) drive the same shared agent engine and the same SQLite database, so you can start a task in the browser, approve its tool calls from the terminal, and pick any chat back up in either surface. The web UI shows the active model in a bottom status bar; `GET /health` includes it. Inference runs through Ollama — fully offline with a local model, or via Ollama's cloud tier for bigger coding models. All static assets are bundled locally.
 
 ![Demo Screenshot](./pjdemo.png)
 
@@ -55,7 +55,7 @@ Cloud models run through your local Ollama (it proxies to ollama.com; run `ollam
 
 ## CLI Tool
 
-A command-line interface is available for chatting from the terminal:
+A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
 
 ```bash
 # One-shot: ask a question and get a response

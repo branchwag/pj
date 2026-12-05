@@ -8,7 +8,7 @@ use pj::*;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Write, stdout};
 use tokio::sync::mpsc;
@@ -71,6 +71,9 @@ enum CliEvent {
         chat_id: i64,
         message: String,
     },
+    ModelsLoaded {
+        models: Vec<String>,
+    },
 }
 
 struct App {
@@ -82,12 +85,16 @@ struct App {
     loading_chat_id: Option<i64>,
     sidebar_index: usize,
     focus: Focus,
+    chat_history_open: bool,
     scroll: u16,
     confirmation_scroll: u16,
     exit: bool,
     pool: DbPool,
     ollama_url: String,
     model: String,
+    model_options: Vec<String>,
+    model_index: usize,
+    model_picker_open: bool,
     tx: mpsc::UnboundedSender<CliEvent>,
     rx: mpsc::UnboundedReceiver<CliEvent>,
     pending_tool_calls: Option<(i64, Vec<ToolCall>)>,
@@ -109,12 +116,16 @@ impl App {
             loading_chat_id: None,
             sidebar_index: 0,
             focus: Focus::Input,
+            chat_history_open: true,
             scroll: 0,
             confirmation_scroll: 0,
             exit: false,
             pool,
             ollama_url,
-            model,
+            model: model.clone(),
+            model_options: vec![model],
+            model_index: 0,
+            model_picker_open: false,
             tx,
             rx,
             pending_tool_calls: None,
@@ -197,6 +208,48 @@ impl App {
             self.focus = Focus::Input;
             self.scroll = 0;
         }
+    }
+
+    fn open_model_picker(&mut self) {
+        self.model_picker_open = true;
+        self.model_index = self
+            .model_options
+            .iter()
+            .position(|model| model == &self.model)
+            .unwrap_or(0);
+
+        let ollama_url = self.ollama_url.clone();
+        let current_model = self.model.clone();
+        let tx = self.tx.clone();
+
+        tokio::spawn(async move {
+            let mut models = fetch_models(&ollama_url).await.unwrap_or_default();
+            if !models.iter().any(|model| model == &current_model) {
+                models.insert(0, current_model);
+            }
+            let _ = tx.send(CliEvent::ModelsLoaded { models });
+        });
+    }
+
+    fn apply_models(&mut self, mut models: Vec<String>) {
+        if models.is_empty() {
+            models.push(self.model.clone());
+        }
+        if !models.iter().any(|model| model == &self.model) {
+            models.insert(0, self.model.clone());
+        }
+        self.model_index = models
+            .iter()
+            .position(|model| model == &self.model)
+            .unwrap_or(0);
+        self.model_options = models;
+    }
+
+    fn select_model(&mut self) {
+        if let Some(model) = self.model_options.get(self.model_index).cloned() {
+            self.model = model;
+        }
+        self.model_picker_open = false;
     }
 
     fn send_message(&mut self) {
@@ -583,6 +636,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("  Enter        Select chat / Send message"),
         Line::from("  n            New chat"),
         Line::from("  d            Delete active chat"),
+        Line::from("  Shift+~      Toggle chat history"),
+        Line::from("  /model       Change model"),
         Line::from("  q / Ctrl+c   Quit"),
         Line::from("  ?            Toggle this help"),
         Line::from(""),
@@ -599,9 +654,47 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(help, area);
 }
 
+fn render_model_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let model = Paragraph::new(Line::from(Span::styled(
+        format!(" Model: {} ", app.model),
+        Style::default().fg(Color::DarkGray),
+    )));
+    frame.render_widget(model, area);
+}
+
+fn draw_model_picker(frame: &mut Frame, area: Rect, app: &App) {
+    let popup = Rect {
+        x: area.x + area.width / 6,
+        y: area.y + area.height / 6,
+        width: area.width * 2 / 3,
+        height: area.height * 2 / 3,
+    };
+    let items: Vec<ListItem> = app
+        .model_options
+        .iter()
+        .map(|model| ListItem::new(model.as_str()))
+        .collect();
+    let list = List::new(items)
+        .block(Block::default().title(" Model ").borders(Borders::ALL))
+        .highlight_style(Style::default().bg(Color::DarkGray))
+        .highlight_symbol(" ");
+    let mut state = ratatui::widgets::ListState::default().with_selected(Some(app.model_index));
+    frame.render_widget(Clear, popup);
+    frame.render_stateful_widget(list, popup, &mut state);
+}
+
 fn ui(frame: &mut Frame, app: &App, show_help: bool) {
+    let area = frame.area();
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
     if show_help {
-        let area = frame.area();
         let help_area = Rect {
             x: area.width / 6,
             y: area.height / 6,
@@ -609,21 +702,21 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
             height: area.height * 2 / 3,
         };
         draw_help(frame, help_area);
+        render_model_bar(frame, outer[2], app);
         return;
     }
 
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(frame.area());
+    if app.chat_history_open {
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(30), Constraint::Min(1)])
+            .split(outer[1]);
 
-    let chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(30), Constraint::Min(1)])
-        .split(outer[1]);
-
-    draw_sidebar(frame, chunks[0], app);
-    draw_main(frame, chunks[1], app);
+        draw_sidebar(frame, chunks[0], app);
+        draw_main(frame, chunks[1], app);
+    } else {
+        draw_main(frame, outer[1], app);
+    }
 
     let top_bar = if app.loading {
         Paragraph::new(Line::from(vec![
@@ -671,6 +764,10 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
         ]))
     };
     frame.render_widget(top_bar, outer[0]);
+    render_model_bar(frame, outer[2], app);
+    if app.model_picker_open {
+        draw_model_picker(frame, outer[1], app);
+    }
 }
 
 fn run_tui(pool: DbPool) -> io::Result<()> {
@@ -703,6 +800,9 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                             app.waiting_confirmation = true;
                         }
                     }
+                }
+                CliEvent::ModelsLoaded { models } => {
+                    app.apply_models(models);
                 }
                 CliEvent::Error { chat_id, message } => {
                     app.loading = false;
@@ -791,6 +891,32 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 continue;
             }
 
+            if key.code == KeyCode::Char('~') && key.modifiers.contains(KeyModifiers::SHIFT) {
+                app.chat_history_open = !app.chat_history_open;
+                if !app.chat_history_open && matches!(app.focus, Focus::Sidebar) {
+                    app.focus = Focus::Input;
+                }
+                continue;
+            }
+
+            if app.model_picker_open {
+                match key.code {
+                    KeyCode::Esc => app.model_picker_open = false,
+                    KeyCode::Enter => app.select_model(),
+                    KeyCode::Up => {
+                        app.model_index = app.model_index.saturating_sub(1);
+                    }
+                    KeyCode::Down => {
+                        app.model_index = app
+                            .model_index
+                            .saturating_add(1)
+                            .min(app.model_options.len().saturating_sub(1));
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
             if show_help {
                 show_help = false;
                 continue;
@@ -876,14 +1002,18 @@ fn handle_sidebar_key(app: &mut App, key: KeyEvent) {
 fn handle_input_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Enter => {
-            if app.input.trim() == "/exit" {
+            let input = app.input.trim().to_string();
+            if input == "/exit" {
                 app.input.clear();
                 app.exit = true;
+            } else if input.eq_ignore_ascii_case("/model") {
+                app.input.clear();
+                app.open_model_picker();
             } else {
                 app.send_message();
             }
         }
-        KeyCode::Tab => app.focus = Focus::Sidebar,
+        KeyCode::Tab if app.chat_history_open => app.focus = Focus::Sidebar,
         KeyCode::Char(c) => app.input.push(c),
         KeyCode::Backspace => {
             app.input.pop();
@@ -947,7 +1077,7 @@ async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str
 
 async fn run_plain_loop(pool: &DbPool) {
     let ollama_url = ollama_url();
-    let model = model_name();
+    let mut model = model_name();
 
     let chat = match create_chat(pool) {
         Ok(c) => c,
@@ -976,6 +1106,27 @@ async fn run_plain_loop(pool: &DbPool) {
         }
         if question == "/exit" {
             break;
+        }
+
+        let mut parts = question.splitn(2, char::is_whitespace);
+        if parts.next().is_some_and(|command| command.eq_ignore_ascii_case("/model")) {
+            if let Some(name) = parts.next().map(str::trim).filter(|name| !name.is_empty()) {
+                model = name.to_string();
+                println!("Model: {model}\n");
+            } else {
+                println!("Model: {model}");
+                match fetch_models(&ollama_url).await {
+                    Ok(models) => {
+                        println!("Available models:");
+                        for available in models {
+                            println!("  {available}");
+                        }
+                        println!("\nUse /model NAME to change model.\n");
+                    }
+                    Err(e) => println!("Could not list models: {e}\n"),
+                }
+            }
+            continue;
         }
 
         let _ = update_title_from_message(pool, chat.id, &question);

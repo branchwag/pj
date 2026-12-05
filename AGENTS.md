@@ -55,7 +55,11 @@ data/       — SQLite database (chat.db)
   - `POST /api/chat/tools/confirm` — approve/deny pending tools for a chat (`{chat_id, approved}`)
   - `GET /api/chats/{id}/pending-tools` — fetch a chat's pending tool calls (used to show approval prompts initiated from another surface)
   - `PUT /api/chats/{id}/workdir` — set the chat's project directory (`{workdir: "/abs/path"}` or null); must be an existing absolute path
+  - `GET /api/model` — current in-memory model
+  - `GET /api/models` — current model plus available Ollama models
+  - `PUT /api/model` — change in-memory model (`{model: "..."}`)
   - `GET /api/events` — server-sent events for chat change sync
+  - `GET /health` — `{"status":"ok","model":...}` for readiness and active-model display
   - `POST /api/write-file` — direct web save helper for code blocks
   - CRUD for chats/messages
 - **pj** (`cli.rs`): default interactive mode, plain terminal mode (`--plain`), fullscreen TUI (`--tui`), or one-shot (pass question as args). Shares the same SQLite DB as the web UI.

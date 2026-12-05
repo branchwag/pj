@@ -271,6 +271,31 @@
         border-top: 1px solid #222;
       }
 
+      .model-bar {
+        border-top: 1px solid #222;
+        padding: 0.4rem 1rem;
+        background-color: #111;
+        color: #9ca3af;
+        font-size: 0.8rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      .model-select {
+        min-width: 14rem;
+        max-width: 32rem;
+        padding: 0.25rem 0.4rem;
+        border: 1px solid #3f3f46;
+        border-radius: 6px;
+        background: #18181b;
+        color: #d4d4d8;
+        font: inherit;
+      }
+
       input[type="text"] {
         flex: 1;
         padding: 0.75rem;
@@ -688,6 +713,10 @@
           <button id="sendButton">Send</button>
         </div>
       </div>
+      <div class="model-bar" id="modelBar">
+        <span>Model:</span>
+        <select id="modelSelect" class="model-select" title="Model in use"></select>
+      </div>
     </main>
 
     <!-- Tool confirmation modal -->
@@ -709,6 +738,8 @@
       const emptyState = document.getElementById("emptyState");
       const messageInput = document.getElementById("messageInput");
       const sendButton = document.getElementById("sendButton");
+      const modelBar = document.getElementById("modelBar");
+      const modelSelect = document.getElementById("modelSelect");
       const newChatBtn = document.getElementById("newChatBtn");
 
       const toolModal = document.getElementById("toolModal");
@@ -1505,6 +1536,13 @@
         const message = messageInput.value.trim();
         if ((!message && pendingImages.length === 0) || isLoading) return;
 
+        if (message.toLowerCase() === "/model" && pendingImages.length === 0) {
+          messageInput.value = "";
+          await loadModel();
+          modelSelect.focus();
+          return;
+        }
+
         if (!activeChatId) {
           await createNewChat();
         }
@@ -1774,8 +1812,58 @@
         btn.title = isCollapsed ? "Expand sidebar" : "Collapse sidebar";
       });
 
+      async function loadModels(selectedModel) {
+        const models = Array.isArray(selectedModel.models) ? selectedModel.models : [];
+        const current = selectedModel.model || "unknown";
+        if (!models.includes(current)) models.unshift(current);
+        modelSelect.replaceChildren();
+        for (const model of models) {
+          const option = document.createElement("option");
+          option.value = model;
+          option.textContent = model;
+          modelSelect.appendChild(option);
+        }
+        modelSelect.value = current;
+        modelSelect.title = `Model in use: ${current}`;
+      }
+
+      async function loadModel() {
+        try {
+          const res = await fetch("/api/models");
+          if (!res.ok) throw new Error(String(res.status));
+          const data = await res.json();
+          await loadModels(data);
+        } catch (e) {
+          modelSelect.replaceChildren();
+          const option = document.createElement("option");
+          option.value = "unknown";
+          option.textContent = "unknown";
+          modelSelect.appendChild(option);
+          modelSelect.value = "unknown";
+        }
+      }
+
+      async function changeModel() {
+        const model = modelSelect.value;
+        const res = await fetch("/api/model", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          alert("Could not change model: " + (data.error || res.status));
+          await loadModel();
+          return;
+        }
+        modelSelect.title = `Model in use: ${model}`;
+      }
+
+      modelSelect.addEventListener("change", changeModel);
+
       loadChats();
       connectChatEvents();
+      loadModel();
       messageInput.focus();
     </script>
   </body>

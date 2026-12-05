@@ -240,6 +240,17 @@ pub struct OllamaRequest {
     pub prompt: String,
 }
 
+#[derive(Deserialize)]
+struct OllamaTagsResponse {
+    models: Vec<OllamaTag>,
+}
+
+#[derive(Deserialize)]
+struct OllamaTag {
+    name: Option<String>,
+    model: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ChatSummary {
     pub id: i64,
@@ -502,6 +513,36 @@ fn build_ollama_http_client() -> reqwest::Client {
 pub fn shared_ollama_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(build_ollama_http_client)
+}
+
+pub async fn fetch_models(ollama_url: &str) -> Result<Vec<String>, String> {
+    let client = shared_ollama_http_client();
+    let response = client
+        .get(format!("{}/api/tags", ollama_url.trim_end_matches('/')))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to connect to Ollama: {e}"))?;
+    let status = response.status();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read Ollama response body: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    if !status.is_success() {
+        return Err(format!("Ollama returned error {status}: {text}"));
+    }
+    let parsed: OllamaTagsResponse = serde_json::from_str(&text)
+        .map_err(|e| format!("Failed to parse Ollama model list: {e}"))?;
+    let mut models = Vec::new();
+    for tag in parsed.models {
+        let name = tag.name.filter(|s| !s.is_empty()).or_else(|| tag.model.filter(|s| !s.is_empty()));
+        if let Some(name) = name {
+            models.push(name);
+        }
+    }
+    models.sort();
+    models.dedup();
+    Ok(models)
 }
 
 pub async fn query_ollama(
