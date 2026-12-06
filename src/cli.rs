@@ -636,27 +636,73 @@ fn draw_main(frame: &mut Frame, area: Rect, app: &App) {
     if waiting_confirmation {
         draw_confirmation_panel(frame, chunks[1], app);
     } else {
-        let input_text: &str = if app.input.is_empty() {
-            " Type a message..."
+        let inner_width = chunks[1].width.saturating_sub(2) as usize;
+        let inner_height = chunks[1].height.saturating_sub(2) as usize;
+        let (lines, cursor_line, cursor_col) = if app.input.is_empty() {
+            (vec![" Type a message...".to_string()], 0, 1)
         } else {
-            app.input.as_str()
+            let wrapped = wrap_input(app.input.as_str(), inner_width);
+            let mut cursor_line = wrapped.len().saturating_sub(1);
+            let mut cursor_col =
+                UnicodeWidthStr::width(wrapped.last().map(String::as_str).unwrap_or(""));
+            if inner_width > 0 && cursor_col >= inner_width {
+                cursor_line += 1;
+                cursor_col = 0;
+            }
+            (wrapped, cursor_line, cursor_col)
         };
-        let input = Paragraph::new(input_text)
+        let scroll = cursor_line.saturating_sub(inner_height.saturating_sub(1)) as u16;
+        let text: Vec<Line> = lines.iter().map(|line| Line::from(line.as_str())).collect();
+        let input = Paragraph::new(Text::from(text))
             .style(input_style)
-            .block(Block::default().title(" Input ").borders(Borders::ALL));
+            .block(Block::default().title(" Input ").borders(Borders::ALL))
+            .scroll((scroll, 0));
         frame.render_widget(input, chunks[1]);
-    }
 
-    if !waiting_confirmation
-        && matches!(app.focus, Focus::Input)
-        && chunks[1].width > 2
-        && chunks[1].height > 2
-    {
-        let max_cursor_col = chunks[1].width.saturating_sub(2);
-        let input_width = UnicodeWidthStr::width(app.input.as_str()) as u16;
-        let cursor_col = (input_width + 1).min(max_cursor_col);
-        frame.set_cursor_position((chunks[1].x + cursor_col, chunks[1].y + 1));
+        if matches!(app.focus, Focus::Input)
+            && chunks[1].width > 2
+            && chunks[1].height > 2
+        {
+            let row = cursor_line.saturating_sub(scroll as usize);
+            frame.set_cursor_position((
+                chunks[1].x + 1 + cursor_col as u16,
+                chunks[1].y + 1 + row as u16,
+            ));
+        }
     }
+}
+
+fn wrap_line(line: &str, max_width: usize) -> Vec<String> {
+    if max_width == 0 {
+        return vec![line.to_string()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0;
+    for c in line.chars() {
+        let width = UnicodeWidthChar::width(c).unwrap_or(0);
+        if current_width + width > max_width && !current.is_empty() {
+            if let Some(space) = current.rfind(' ') {
+                let remainder = current.split_off(space + 1);
+                lines.push(std::mem::take(&mut current));
+                current = remainder;
+            } else {
+                lines.push(std::mem::take(&mut current));
+            }
+            current_width = UnicodeWidthStr::width(current.as_str());
+        }
+        current.push(c);
+        current_width += width;
+    }
+    lines.push(current);
+    lines
+}
+
+fn wrap_input(input: &str, max_width: usize) -> Vec<String> {
+    input
+        .split('\n')
+        .flat_map(|line| wrap_line(line, max_width))
+        .collect()
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
