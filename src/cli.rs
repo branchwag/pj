@@ -86,7 +86,6 @@ struct App {
     sidebar_index: usize,
     focus: Focus,
     chat_history_open: bool,
-    scroll: u16,
     confirmation_scroll: u16,
     exit: bool,
     pool: DbPool,
@@ -118,7 +117,6 @@ impl App {
             sidebar_index: 0,
             focus: Focus::Input,
             chat_history_open: true,
-            scroll: 0,
             confirmation_scroll: 0,
             exit: false,
             pool,
@@ -151,7 +149,6 @@ impl App {
         } else {
             self.messages = vec![];
         }
-        self.scroll = 0;
     }
 
     fn refresh_pending_for_active_chat(&mut self) {
@@ -208,7 +205,6 @@ impl App {
             self.messages = vec![];
             self.input.clear();
             self.focus = Focus::Input;
-            self.scroll = 0;
         }
     }
 
@@ -618,9 +614,10 @@ fn draw_main(frame: &mut Frame, area: Rect, app: &App) {
 
         let messages = Paragraph::new(Text::from(lines))
             .block(Block::default().title(title).borders(Borders::ALL))
-            .wrap(Wrap { trim: false })
-            .scroll((app.scroll, 0));
-        frame.render_widget(messages, chunks[0]);
+            .wrap(Wrap { trim: false });
+        let line_count = messages.line_count(chunks[0].width);
+        let scroll = line_count.saturating_sub(chunks[0].height as usize) as u16;
+        frame.render_widget(messages.scroll((scroll, 0)), chunks[0]);
     } else {
         let empty = Paragraph::new("Select a chat from the sidebar or press n to create one.")
             .style(Style::default().fg(Color::DarkGray))
