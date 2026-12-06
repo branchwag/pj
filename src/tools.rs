@@ -42,6 +42,16 @@ fn truncate_output(output: &str) -> String {
     )
 }
 
+fn strip_outer_quotes(command: &str) -> &str {
+    let trimmed = command.trim();
+    for quote in ['"', '\''] {
+        if trimmed.len() >= 2 && trimmed.starts_with(quote) && trimmed.ends_with(quote) {
+            return trimmed[1..trimmed.len() - 1].trim();
+        }
+    }
+    trimmed
+}
+
 fn absolute_path_in(path: &str, base: Option<&Path>) -> String {
     let p = Path::new(path);
     if p.is_absolute() {
@@ -299,6 +309,7 @@ pub fn execute_tool_with_base(tool_call: &ToolCall, base: Option<&Path>) -> Resu
         }
         "run_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).ok_or("missing command")?;
+            let cmd = strip_outer_quotes(cmd).to_string();
             let timeout_secs = args
                 .get("timeout_secs")
                 .and_then(|v| v.as_u64())
@@ -721,5 +732,15 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].function.name, "read_file");
         assert!(strip_tool_calls_from_text(text).is_empty());
+    }
+
+    #[test]
+    fn strips_accidental_outer_quotes() {
+        assert_eq!(
+            strip_outer_quotes("\"cargo run -- -f /dev/zero\""),
+            "cargo run -- -f /dev/zero"
+        );
+        assert_eq!(strip_outer_quotes("'ls -la'"), "ls -la");
+        assert_eq!(strip_outer_quotes("echo \"hi\""), "echo \"hi\"");
     }
 }
