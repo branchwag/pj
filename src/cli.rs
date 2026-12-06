@@ -416,8 +416,18 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
 
+    let border_style = if matches!(app.focus, Focus::Sidebar) {
+        Style::default().fg(Color::White)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
     let list = List::new(items)
-        .block(Block::default().title(" Chats ").borders(Borders::ALL))
+        .block(
+            Block::default()
+                .title(" Chats ")
+                .borders(Borders::ALL)
+                .border_style(border_style),
+        )
         .highlight_style(Style::default().bg(Color::DarkGray));
 
     let mut state = ratatui::widgets::ListState::default().with_selected(Some(app.sidebar_index));
