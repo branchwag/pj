@@ -491,9 +491,9 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, chunks[0], &mut state);
 
     let help_text = if matches!(app.focus, Focus::Sidebar) {
-        " [n] new  [d] del  [Tab/→] focus  [Esc] quit "
+        " [n] new  [d] del  [Tab] focus  [Esc] quit "
     } else {
-        " [Tab/←] focus  [Esc] quit "
+        " [Tab] focus  [Esc] quit "
     };
     let help = Paragraph::new(Line::from(Span::styled(
         help_text,
@@ -748,7 +748,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from(""),
         Line::from(" pj — Key Bindings").bold(),
         Line::from(""),
-        Line::from("  Tab / ← →   Switch focus (sidebar / input)"),
+        Line::from("  Tab          Switch focus (sidebar / input)"),
         Line::from("  Up / Down    Navigate chat list"),
         Line::from("  ↑/↓ / PgUp   Scroll conversation (input focus)"),
         Line::from("  Enter        Select chat / Send message"),
