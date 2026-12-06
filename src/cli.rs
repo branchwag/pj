@@ -5,7 +5,7 @@ use crossterm::terminal::{
 };
 use pj::tools::{self, ToolCall};
 use pj::*;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
@@ -95,6 +95,7 @@ struct App {
     model_options: Vec<String>,
     model_index: usize,
     model_picker_open: bool,
+    delete_confirm: Option<i64>,
     tx: mpsc::UnboundedSender<CliEvent>,
     rx: mpsc::UnboundedReceiver<CliEvent>,
     pending_tool_calls: Option<(i64, Vec<ToolCall>)>,
@@ -126,6 +127,7 @@ impl App {
             model_options: vec![model],
             model_index: 0,
             model_picker_open: false,
+            delete_confirm: None,
             tx,
             rx,
             pending_tool_calls: None,
@@ -250,6 +252,27 @@ impl App {
             self.model = model;
         }
         self.model_picker_open = false;
+    }
+
+    fn request_delete_chat(&mut self) {
+        if let Some(chat) = self.chats.get(self.sidebar_index) {
+            self.delete_confirm = Some(chat.id);
+        }
+    }
+
+    fn confirm_delete_chat(&mut self) {
+        let Some(id) = self.delete_confirm.take() else {
+            return;
+        };
+        let _ = delete_chat(&self.pool, id);
+        let _ = publish_chat_change(&ChatChange::Deleted { id });
+        if self.active_chat_id == Some(id) {
+            self.active_chat_id = None;
+            self.messages = vec![];
+            self.waiting_confirmation = false;
+            self.pending_tool_calls = None;
+        }
+        self.load_chats();
     }
 
     fn send_message(&mut self) {
@@ -645,7 +668,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("  Up / Down    Navigate chat list"),
         Line::from("  Enter        Select chat / Send message"),
         Line::from("  n            New chat"),
-        Line::from("  d            Delete active chat"),
+        Line::from("  d / Del      Delete selected chat"),
         Line::from("  Shift+~      Toggle chat history"),
         Line::from("  /model       Change model"),
         Line::from("  q / Ctrl+c   Quit"),
@@ -691,6 +714,39 @@ fn draw_model_picker(frame: &mut Frame, area: Rect, app: &App) {
     let mut state = ratatui::widgets::ListState::default().with_selected(Some(app.model_index));
     frame.render_widget(Clear, popup);
     frame.render_stateful_widget(list, popup, &mut state);
+}
+
+fn draw_delete_confirm(frame: &mut Frame, area: Rect) {
+    let width = area.width.min(60);
+    let height = area.height.min(5);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let lines = vec![
+        Line::from("Are you sure you want to delete this chat?"),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "[y] yes",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("   "),
+            Span::styled(
+                "[n] no",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ];
+    let confirm = Paragraph::new(lines)
+        .alignment(Alignment::Center)
+        .block(Block::default().title(" Delete Chat ").borders(Borders::ALL));
+    frame.render_widget(Clear, popup);
+    frame.render_widget(confirm, popup);
 }
 
 fn ui(frame: &mut Frame, app: &App, show_help: bool) {
@@ -777,6 +833,9 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
     render_model_bar(frame, outer[2], app);
     if app.model_picker_open {
         draw_model_picker(frame, outer[1], app);
+    }
+    if app.delete_confirm.is_some() {
+        draw_delete_confirm(frame, outer[1]);
     }
 }
 
@@ -927,6 +986,17 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 continue;
             }
 
+            if app.delete_confirm.is_some() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete_chat(),
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        app.delete_confirm = None;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
             if show_help {
                 show_help = false;
                 continue;
@@ -994,16 +1064,7 @@ fn handle_sidebar_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Enter => app.select_chat(app.sidebar_index),
         KeyCode::Char('n') => app.new_chat(),
-        KeyCode::Char('d') if !app.chats.is_empty() && app.chats.len() > app.sidebar_index => {
-            let id = app.chats[app.sidebar_index].id;
-            let _ = delete_chat(&app.pool, id);
-            let _ = publish_chat_change(&ChatChange::Deleted { id });
-            if app.active_chat_id == Some(id) {
-                app.active_chat_id = None;
-                app.messages = vec![];
-            }
-            app.load_chats();
-        }
+        KeyCode::Char('d') | KeyCode::Delete => app.request_delete_chat(),
         KeyCode::Tab => app.focus = Focus::Input,
         _ => {}
     }
