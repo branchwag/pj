@@ -9,7 +9,7 @@ A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain
 ## Quick Start
 
 1. **Prerequisites**:
-   - [Rust](https://rustup.rs/) (1.75 or newer)
+   - [Rust](https://rustup.rs/) (1.85 or newer, required for the 2024 edition)
    - [Ollama](https://ollama.ai/) installed locally
 
 2. **Pull a model** (or use the default via presets):
@@ -56,6 +56,10 @@ Cloud models run through your local Ollama (it proxies to ollama.com; run `ollam
 ## CLI Tool
 
 A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model and project directory on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
+
+Each chat has a project directory, defaulting to the directory pj was launched from (you can change it from the web UI). Relative tool paths resolve against it and shell commands run there, but the model can still reach other locations with absolute paths when you point it at them.
+
+In plain mode, **/model** lists the available Ollama models and **/model NAME** switches to one for the rest of the session.
 
 ```bash
 # One-shot: ask a question and get a response
