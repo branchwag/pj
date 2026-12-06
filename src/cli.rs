@@ -371,10 +371,12 @@ impl App {
     fn resolve(&mut self, chat_id: i64, approved: bool) {
         self.loading = true;
         self.loading_chat_id = Some(chat_id);
-        let _ = publish_chat_change(&ChatChange::Activity {
-            id: chat_id,
-            state: ChatActivityState::Thinking,
-        });
+        if approved {
+            let _ = publish_chat_change(&ChatChange::Activity {
+                id: chat_id,
+                state: ChatActivityState::Thinking,
+            });
+        }
 
         let pool = self.pool.clone();
         let ollama_url = self.ollama_url.clone();

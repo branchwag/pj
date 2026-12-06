@@ -934,6 +934,19 @@ pub async fn resolve_pending_tools(
     }
 
     publish_chat_change(&ChatChange::Upsert { id: chat_id }).ok();
+
+    if !approved {
+        let notice = "Tool calls denied. Nothing was executed.";
+        add_message(pool, chat_id, "assistant", notice, None)?;
+        publish_chat_change(&ChatChange::Upsert { id: chat_id }).ok();
+        publish_chat_change(&ChatChange::Activity {
+            id: chat_id,
+            state: ChatActivityState::Idle,
+        })
+        .ok();
+        return Ok(TurnOutcome::Reply(notice.to_string()));
+    }
+
     publish_chat_change(&ChatChange::Activity {
         id: chat_id,
         state: ChatActivityState::Thinking,

@@ -69,7 +69,7 @@ data/       — SQLite database (chat.db)
 All tool flows (web and CLI) go through the same engine functions in `lib.rs`:
 
 - `run_chat_turn(pool, url, model, chat_id)` — rebuilds context from the DB, calls the model, persists the assistant reply or tool call, and stores unapproved tool calls in the `pending_tools` table. Returns `TurnOutcome::Reply(text)` or `TurnOutcome::PendingTools(calls)`.
-- `resolve_pending_tools(..., approved)` — executes (or declines) a chat's pending tools, persists each result as a `role='tool'` message, deletes the pending row, and immediately runs the next turn.
+- `resolve_pending_tools(..., approved)` — executes (or declines) a chat's pending tools, persists each result as a `role='tool'` message, deletes the pending row, and immediately runs the next turn when approved. A denial is recorded, posted to the chat as an assistant notice, and ends the turn without calling the model.
 
 Because pending approvals live in the database (not memory), either surface can approve work requested by the other. Chat change events (`ChatChange::Upsert/Activity`) keep both surfaces live. Every turn publishes an `Activity::Idle` event when it finishes with text, so no surface is left showing "thinking".
 
