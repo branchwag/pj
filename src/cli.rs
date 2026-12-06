@@ -54,6 +54,27 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
     result
 }
 
+fn current_dir_string() -> Option<String> {
+    std::env::current_dir()
+        .ok()
+        .map(|dir| dir.to_string_lossy().to_string())
+}
+
+fn shorten_path_from_left(path: &str, max_width: usize) -> String {
+    if UnicodeWidthStr::width(path) <= max_width {
+        return path.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let reversed: String = path.chars().rev().collect();
+    let tail = truncate_display_width(&reversed, max_width.saturating_sub(1));
+    format!(
+        "\u{2026}{}",
+        tail.chars().rev().collect::<String>()
+    )
+}
+
 #[derive(PartialEq)]
 enum Focus {
     Sidebar,
@@ -95,6 +116,7 @@ struct App {
     model_index: usize,
     model_picker_open: bool,
     delete_confirm: Option<i64>,
+    workdir: Option<String>,
     tx: mpsc::UnboundedSender<CliEvent>,
     rx: mpsc::UnboundedReceiver<CliEvent>,
     pending_tool_calls: Option<(i64, Vec<ToolCall>)>,
@@ -126,6 +148,7 @@ impl App {
             model_index: 0,
             model_picker_open: false,
             delete_confirm: None,
+            workdir: current_dir_string(),
             tx,
             rx,
             pending_tool_calls: None,
@@ -140,6 +163,11 @@ impl App {
         self.chats = list_chats(&self.pool).unwrap_or_default();
         if !self.chats.is_empty() && self.sidebar_index >= self.chats.len() {
             self.sidebar_index = self.chats.len() - 1;
+        }
+        if let Some(id) = self.active_chat_id
+            && let Some(chat) = self.chats.iter().find(|chat| chat.id == id)
+        {
+            self.workdir = chat.workdir.clone().or_else(current_dir_string);
         }
     }
 
@@ -190,6 +218,7 @@ impl App {
     fn select_chat(&mut self, index: usize) {
         if index < self.chats.len() {
             self.active_chat_id = Some(self.chats[index].id);
+            self.workdir = self.chats[index].workdir.clone().or_else(current_dir_string);
             self.load_messages();
             self.refresh_pending_for_active_chat();
             self.focus = Focus::Input;
@@ -202,6 +231,7 @@ impl App {
             self.load_chats();
             self.sidebar_index = 0;
             self.active_chat_id = Some(chat.id);
+            self.workdir = chat.workdir.clone().or_else(current_dir_string);
             self.messages = vec![];
             self.input.clear();
             self.focus = Focus::Input;
@@ -731,11 +761,21 @@ fn draw_help(frame: &mut Frame, area: Rect) {
 }
 
 fn render_model_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let model = Paragraph::new(Line::from(Span::styled(
-        format!(" Model: {} ", app.model),
-        Style::default().fg(Color::DarkGray),
-    )));
-    frame.render_widget(model, area);
+    let model_text = format!(" Model: {} ", app.model);
+    let model_width = UnicodeWidthStr::width(model_text.as_str());
+    let remaining = (area.width as usize).saturating_sub(model_width);
+    let dir_text = if remaining > 6 {
+        let dir = app.workdir.as_deref().unwrap_or(".");
+        let shortened = shorten_path_from_left(dir, remaining.saturating_sub(6));
+        format!(" Dir: {shortened} ")
+    } else {
+        String::new()
+    };
+    let bar = Paragraph::new(Line::from(vec![
+        Span::styled(model_text, Style::default().fg(Color::DarkGray)),
+        Span::styled(dir_text, Style::default().fg(Color::DarkGray)),
+    ]));
+    frame.render_widget(bar, area);
 }
 
 fn draw_model_picker(frame: &mut Frame, area: Rect, app: &App) {

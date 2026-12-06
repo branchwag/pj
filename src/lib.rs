@@ -352,9 +352,15 @@ pub fn list_chats(pool: &DbPool) -> Result<Vec<ChatSummary>, String> {
 }
 
 pub fn create_chat(pool: &DbPool) -> Result<ChatSummary, String> {
+    let launch_dir = std::env::current_dir()
+        .ok()
+        .map(|dir| dir.to_string_lossy().to_string());
     let conn = pool.get().map_err(|e| format!("Pool: {e}"))?;
-    conn.execute("INSERT INTO chats (title) VALUES ('New Chat')", [])
-        .map_err(|e| format!("{e}"))?;
+    conn.execute(
+        "INSERT INTO chats (title, workdir) VALUES ('New Chat', ?1)",
+        params![launch_dir],
+    )
+    .map_err(|e| format!("{e}"))?;
     let id = conn.last_insert_rowid();
     let mut stmt = conn
         .prepare("SELECT id, title, created_at, workdir FROM chats WHERE id = ?1")
@@ -675,10 +681,17 @@ pub fn get_coding_system_prompt() -> String {
 }
 
 fn chat_system_prompt(workdir: Option<&str>) -> String {
-    match workdir {
+    let launch_dir = std::env::current_dir()
+        .ok()
+        .map(|dir| dir.to_string_lossy().to_string());
+    match workdir.map(str::to_string).or(launch_dir) {
         Some(dir) => format!(
             "{}\n\nProject directory for this conversation: {dir}. \
-             Create and edit files there unless the user explicitly says otherwise.",
+             Relative tool paths are resolved against it and run_command runs there. \
+             Create and edit files there unless the user explicitly says otherwise. \
+             You are not limited to it: when the user says important information lives \
+             somewhere else, use absolute paths to read, search or run commands in that \
+             other directory too.",
             get_coding_system_prompt()
         ),
         None => get_coding_system_prompt(),

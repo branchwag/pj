@@ -55,7 +55,7 @@ Cloud models run through your local Ollama (it proxies to ollama.com; run `ollam
 
 ## CLI Tool
 
-A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
+A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model and project directory on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
 
 ```bash
 # One-shot: ask a question and get a response

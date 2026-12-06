@@ -75,7 +75,7 @@ Because pending approvals live in the database (not memory), either surface can 
 
 ### Per-chat working directory
 
-Chats have an optional `workdir`. When set, the engine resolves relative tool paths against it, runs `run_command` inside it, and appends it to the system prompt so the model creates files in the user's project instead of pj's own directory. When unset, behavior falls back to the process working directory. Tool execution enforces this in Rust (`execute_tool_with_base`, `normalize_tool_calls_in`); the prompt only tells the model where to put things.
+Chats have an optional `workdir`. New chats default it to the directory pj was launched from. When set, the engine resolves relative tool paths against it, runs `run_command` inside it, and appends it to the system prompt so the model creates files in the user's project instead of pj's own directory. When unset, behavior falls back to the process working directory. Absolute paths outside the workdir are still allowed, so the model can look elsewhere when the user points it at another location. Tool execution enforces this in Rust (`execute_tool_with_base`, `normalize_tool_calls_in`); the prompt only tells the model where to put things.
 
 ### Ollama Integration
 
