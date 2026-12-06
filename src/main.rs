@@ -498,6 +498,7 @@ struct SetModelRequest {
 async fn handle_set_model(
     req: web::Json<SetModelRequest>,
     model_data: web::Data<RwLock<String>>,
+    pool: web::Data<DbPool>,
 ) -> Result<HttpResponse> {
     let model = req.model.trim().to_string();
     if model.is_empty() {
@@ -508,6 +509,7 @@ async fn handle_set_model(
         .write()
         .map_err(|e| actix_web::error::ErrorInternalServerError(e.to_string()))?
         .clone_from(&model);
+    remember_model(&pool, &model).map_err(actix_web::error::ErrorInternalServerError)?;
     Ok(HttpResponse::Ok().json(serde_json::json!({"ok": true, "model": model})))
 }
 
@@ -532,7 +534,7 @@ async fn main() -> std::io::Result<()> {
     let event_tx = start_event_server();
     info!("Event socket at {}", socket_path().display());
 
-    let model = model_name();
+    let model = resolve_model_with_store(&pool);
     info!("Model: {model}");
     info!("Starting server on http://0.0.0.0:{}", port);
 

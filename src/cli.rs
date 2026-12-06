@@ -128,7 +128,7 @@ impl App {
     fn new(pool: DbPool) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let ollama_url = ollama_url();
-        let model = model_name();
+        let model = resolve_model_with_store(&pool);
         let mut app = Self {
             chats: vec![],
             messages: vec![],
@@ -276,6 +276,7 @@ impl App {
     fn select_model(&mut self) {
         if let Some(model) = self.model_options.get(self.model_index).cloned() {
             self.model = model;
+            let _ = remember_model(&self.pool, &self.model);
         }
         self.model_picker_open = false;
     }
@@ -1177,7 +1178,7 @@ fn handle_input_key(app: &mut App, key: KeyEvent) {
 
 async fn run_one_shot(pool: &DbPool, question: &str) {
     let ollama_url = ollama_url();
-    let model = model_name();
+    let model = resolve_model_with_store(pool);
 
     let chat = match create_chat(pool) {
         Ok(c) => c,
@@ -1230,7 +1231,7 @@ async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str
 
 async fn run_plain_loop(pool: &DbPool) {
     let ollama_url = ollama_url();
-    let mut model = model_name();
+    let mut model = resolve_model_with_store(pool);
 
     let chat = match create_chat(pool) {
         Ok(c) => c,
@@ -1265,6 +1266,7 @@ async fn run_plain_loop(pool: &DbPool) {
         if parts.next().is_some_and(|command| command.eq_ignore_ascii_case("/model")) {
             if let Some(name) = parts.next().map(str::trim).filter(|name| !name.is_empty()) {
                 model = name.to_string();
+                let _ = remember_model(pool, &model);
                 println!("Model: {model}\n");
             } else {
                 println!("Model: {model}");

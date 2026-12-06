@@ -80,6 +80,39 @@ pub fn model_name() -> String {
     resolve_model()
 }
 
+const SELECTED_MODEL_KEY: &str = "selected_model";
+
+pub fn get_setting(pool: &DbPool, key: &str) -> Option<String> {
+    let conn = pool.get().ok()?;
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        params![key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+pub fn set_setting(pool: &DbPool, key: &str, value: &str) -> Result<(), String> {
+    let conn = pool.get().map_err(|e| format!("Pool: {e}"))?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(|e| format!("{e}"))?;
+    Ok(())
+}
+
+pub fn remember_model(pool: &DbPool, model: &str) -> Result<(), String> {
+    set_setting(pool, SELECTED_MODEL_KEY, model.trim())
+}
+
+pub fn resolve_model_with_store(pool: &DbPool) -> String {
+    get_setting(pool, SELECTED_MODEL_KEY)
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(resolve_model)
+}
+
 pub fn ollama_url() -> String {
     get_env_or("OLLAMA_URL", "http://localhost:11434")
 }
@@ -317,6 +350,10 @@ pub fn init_db(pool: &DbPool) {
             chat_id INTEGER PRIMARY KEY,
             tool_calls TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );",
     )
     .unwrap();

@@ -80,7 +80,7 @@ Chats have an optional `workdir`. New chats default it to the directory pj was l
 ### Ollama Integration
 
 - Base URL: `OLLAMA_URL` env var (default `http://localhost:11434`)
-- Model selection: `resolve_model()` in `lib.rs` checks `MODEL_NAME` first, then `MODEL_PRESET`. Presets: `speed` → `gpt-oss:20b-cloud`, `balanced` (default) → `gpt-oss:120b-cloud`, `quality` → `minimax-m3:cloud`, plus `local-*` presets (`local-speed|local-balanced|local-quality`) for offline qwen2.5 models.
+- Model selection: `resolve_model()` in `lib.rs` checks `MODEL_NAME` first, then `MODEL_PRESET`. Presets: `speed` → `gpt-oss:20b-cloud`, `balanced` (default) → `gpt-oss:120b-cloud`, `quality` → `minimax-m3:cloud`, plus `local-*` presets (`local-speed|local-balanced|local-quality`) for offline qwen2.5 models. A model chosen in any surface is stored in the `settings` table and takes precedence on the next startup.
 - Cloud models use the same local Ollama endpoint (Ollama proxies to ollama.com; requires `ollama signin`). The free tier includes gpt-oss:20b/120b-cloud and minimax-m3:cloud; glm/deepseek/qwen3.5/kimi cloud variants require a subscription.
 - Web UI basic chat uses `/api/generate` (simple, streaming, no tools)
 - Web UI tool chat and CLI use `/api/chat` (non-streaming, with tools)

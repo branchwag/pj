@@ -51,7 +51,7 @@ pj supports model presets for easy speed/quality tuning. Set `MODEL_PRESET` to c
 
 Cloud models run through your local Ollama (it proxies to ollama.com; run `ollama signin` once). The free tier covers the three cloud presets above.
 
-`MODEL_NAME` always takes precedence over `MODEL_PRESET` if both are set.
+`MODEL_NAME` always takes precedence over `MODEL_PRESET` if both are set. A model picked from the UI or CLI (`/model`) is remembered in the database and is used again on the next startup, taking precedence over both.
 
 ## CLI Tool
 
