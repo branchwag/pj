@@ -457,9 +457,9 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, chunks[0], &mut state);
 
     let help_text = if matches!(app.focus, Focus::Sidebar) {
-        " [n] new  [d] del  [Tab] focus  [q] quit "
+        " [n] new  [d] del  [Tab] focus  [Esc] quit "
     } else {
-        " [Tab] focus  [q] quit "
+        " [Tab] focus  [Esc] quit "
     };
     let help = Paragraph::new(Line::from(Span::styled(
         help_text,
@@ -717,7 +717,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("  d / Del      Delete selected chat"),
         Line::from("  Shift+~      Toggle chat history"),
         Line::from("  /model       Change model"),
-        Line::from("  q / Ctrl+c   Quit"),
+        Line::from("  Esc / Ctrl+c Quit"),
         Line::from("  ?            Toggle this help"),
         Line::from(""),
         Line::from(" Press any key to close"),
@@ -1050,9 +1050,6 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
 
             match key.code {
                 KeyCode::Esc => {
-                    app.exit = true;
-                }
-                KeyCode::Char('q') if matches!(app.focus, Focus::Sidebar) => {
                     app.exit = true;
                 }
                 KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
