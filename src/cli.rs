@@ -108,6 +108,7 @@ struct App {
     focus: Focus,
     chat_history_open: bool,
     confirmation_scroll: u16,
+    message_scroll_back: u16,
     exit: bool,
     pool: DbPool,
     ollama_url: String,
@@ -140,6 +141,7 @@ impl App {
             focus: Focus::Input,
             chat_history_open: true,
             confirmation_scroll: 0,
+            message_scroll_back: 0,
             exit: false,
             pool,
             ollama_url,
@@ -219,6 +221,7 @@ impl App {
         if index < self.chats.len() {
             self.active_chat_id = Some(self.chats[index].id);
             self.workdir = self.chats[index].workdir.clone().or_else(current_dir_string);
+            self.message_scroll_back = 0;
             self.load_messages();
             self.refresh_pending_for_active_chat();
             self.focus = Focus::Input;
@@ -232,6 +235,7 @@ impl App {
             self.sidebar_index = 0;
             self.active_chat_id = Some(chat.id);
             self.workdir = chat.workdir.clone().or_else(current_dir_string);
+            self.message_scroll_back = 0;
             self.messages = vec![];
             self.input.clear();
             self.focus = Focus::Input;
@@ -308,6 +312,7 @@ impl App {
             return;
         }
         self.input.clear();
+        self.message_scroll_back = 0;
 
         let chat_id = match self.active_chat_id {
             Some(id) => id,
@@ -486,9 +491,9 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, chunks[0], &mut state);
 
     let help_text = if matches!(app.focus, Focus::Sidebar) {
-        " [n] new  [d] del  [Tab] focus  [Esc] quit "
+        " [n] new  [d] del  [Tab/→] focus  [Esc] quit "
     } else {
-        " [Tab] focus  [Esc] quit "
+        " [Tab/←] focus  [Esc] quit "
     };
     let help = Paragraph::new(Line::from(Span::styled(
         help_text,
@@ -649,7 +654,10 @@ fn draw_main(frame: &mut Frame, area: Rect, app: &App) {
             .block(Block::default().title(title).borders(Borders::ALL))
             .wrap(Wrap { trim: false });
         let line_count = messages.line_count(chunks[0].width);
-        let scroll = line_count.saturating_sub(chunks[0].height as usize) as u16;
+        let max_scroll = line_count.saturating_sub(chunks[0].height as usize);
+        let scroll = max_scroll
+            .saturating_sub(app.message_scroll_back as usize)
+            .min(u16::MAX as usize) as u16;
         frame.render_widget(messages.scroll((scroll, 0)), chunks[0]);
     } else {
         let empty = Paragraph::new("Select a chat from the sidebar or press n to create one.")
@@ -740,8 +748,9 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from(""),
         Line::from(" pj — Key Bindings").bold(),
         Line::from(""),
-        Line::from("  Tab          Switch focus (sidebar / input)"),
+        Line::from("  Tab / ← →   Switch focus (sidebar / input)"),
         Line::from("  Up / Down    Navigate chat list"),
+        Line::from("  ↑/↓ / PgUp   Scroll conversation (input focus)"),
         Line::from("  Enter        Select chat / Send message"),
         Line::from("  n            New chat"),
         Line::from("  d / Del      Delete selected chat"),
@@ -1149,6 +1158,7 @@ fn handle_sidebar_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('n') => app.new_chat(),
         KeyCode::Char('d') | KeyCode::Delete => app.request_delete_chat(),
         KeyCode::Tab => app.focus = Focus::Input,
+        KeyCode::Right => app.focus = Focus::Input,
         _ => {}
     }
 }
@@ -1168,6 +1178,11 @@ fn handle_input_key(app: &mut App, key: KeyEvent) {
             }
         }
         KeyCode::Tab if app.chat_history_open => app.focus = Focus::Sidebar,
+        KeyCode::Left if app.chat_history_open => app.focus = Focus::Sidebar,
+        KeyCode::Up => app.message_scroll_back = app.message_scroll_back.saturating_add(1),
+        KeyCode::Down => app.message_scroll_back = app.message_scroll_back.saturating_sub(1),
+        KeyCode::PageUp => app.message_scroll_back = app.message_scroll_back.saturating_add(10),
+        KeyCode::PageDown => app.message_scroll_back = app.message_scroll_back.saturating_sub(10),
         KeyCode::Char(c) => app.input.push(c),
         KeyCode::Backspace => {
             app.input.pop();

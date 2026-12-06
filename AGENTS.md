@@ -133,5 +133,5 @@ DB path: `DATABASE_URL` env var. If unset, both binaries default to the project 
 - The TUI uses crossterm raw mode + alternate screen; panics in the TUI loop will leave the terminal in a broken state (run `reset` to fix)
 - `--plain` is the manual fallback when the fullscreen TUI is a poor fit for terminal font/rendering behavior
 - Web UI Chinese rendering depends on the bundled local `Noto Sans CJK SC` font in `static/fonts/`; CLI Chinese rendering still depends on terminal font support and may require a terminal restart after font installation
-- The tool-enabled flows still support text `<tool_call>` fallback for models without native tool support, so prompt and parser changes can affect both CLI and web
+- The tool-enabled flows still support text tool-call fallback for models without native tool support (`<tool_call>` XML tags or a bare JSON tool-call object), so prompt and parser changes can affect both CLI and web
 - Both binaries share `lib.rs` — changes to Ollama types affect both

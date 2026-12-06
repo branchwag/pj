@@ -491,6 +491,63 @@ pub fn execute_tool_with_base(tool_call: &ToolCall, base: Option<&Path>) -> Resu
     }
 }
 
+fn is_known_tool(name: &str) -> bool {
+    get_tool_definitions()
+        .iter()
+        .any(|tool| tool.function.name == name)
+}
+
+fn tool_calls_from_json(value: &serde_json::Value) -> Vec<ToolCall> {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.iter().flat_map(tool_calls_from_json).collect()
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(calls) = map.get("tool_calls") {
+                return tool_calls_from_json(calls);
+            }
+            let source = map.get("function").unwrap_or(value);
+            let Some(name) = source.get("name").and_then(|v| v.as_str()) else {
+                return Vec::new();
+            };
+            let Some(arguments) = source
+                .get("arguments")
+                .or_else(|| source.get("parameters"))
+                .cloned()
+            else {
+                return Vec::new();
+            };
+            let arguments = match arguments {
+                serde_json::Value::String(raw) => serde_json::from_str(&raw)
+                    .unwrap_or(serde_json::Value::String(raw)),
+                other => other,
+            };
+            vec![ToolCall {
+                function: ToolCallFunction {
+                    name: name.to_string(),
+                    arguments,
+                },
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn parse_bare_json_tool_calls(text: &str) -> Vec<ToolCall> {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Vec::new();
+    };
+    let calls = tool_calls_from_json(&value);
+    if calls.is_empty() || !calls.iter().all(|tc| is_known_tool(&tc.function.name)) {
+        return Vec::new();
+    }
+    calls
+}
+
 pub fn parse_tool_calls_from_text(text: &str) -> Vec<ToolCall> {
     let mut calls = Vec::new();
     let mut pos = 0;
@@ -511,6 +568,9 @@ pub fn parse_tool_calls_from_text(text: &str) -> Vec<ToolCall> {
         } else {
             break;
         }
+    }
+    if calls.is_empty() {
+        calls = parse_bare_json_tool_calls(text);
     }
     calls
 }
@@ -533,8 +593,11 @@ pub fn strip_tool_calls_from_text(text: &str) -> String {
             break;
         }
     }
-    let stripped = result.trim().to_string();
-    strip_think_tags(&stripped)
+    let stripped = strip_think_tags(result.trim());
+    if !stripped.is_empty() && !parse_bare_json_tool_calls(&stripped).is_empty() {
+        return String::new();
+    }
+    stripped
 }
 
 fn strip_think_tags(text: &str) -> String {
@@ -627,5 +690,36 @@ pub fn tool_call_description(tool_call: &ToolCall) -> String {
         }
         "read_directory" => format!("List dir: {}", g("path")),
         _ => format!("Tool: {name}({args})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_bare_json_tool_call() {
+        let text = "{\n  \"name\": \"run_command\",\n  \"arguments\": { \"command\": \"cargo run\" }\n}";
+        let calls = parse_tool_calls_from_text(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "run_command");
+        assert_eq!(calls[0].function.arguments["command"], "cargo run");
+        assert!(strip_tool_calls_from_text(text).is_empty());
+    }
+
+    #[test]
+    fn ignores_plain_json_replies() {
+        let text = "{\"name\": \"Alice\", \"age\": 30}";
+        assert!(parse_tool_calls_from_text(text).is_empty());
+        assert_eq!(strip_tool_calls_from_text(text), text);
+    }
+
+    #[test]
+    fn parses_tagged_tool_calls() {
+        let text = "<tool_call>{\"function\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/main.rs\"}}}</tool_call>";
+        let calls = parse_tool_calls_from_text(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "read_file");
+        assert!(strip_tool_calls_from_text(text).is_empty());
     }
 }

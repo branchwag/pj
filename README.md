@@ -55,7 +55,7 @@ Cloud models run through your local Ollama (it proxies to ollama.com; run `ollam
 
 ## CLI Tool
 
-A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model and project directory on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
+A command-line interface is available for chatting from the terminal. The fullscreen TUI always shows the active model and project directory on a persistent bottom status line. In fullscreen mode, **Shift+~** toggles the chat-history sidebar, **←/→** (or Tab) switch focus between the chat list and the input, **↑/↓** (or PgUp/PgDn, while the input is focused) scroll the conversation, and **/model** opens a model dropdown. The web UI also lets you click the bottom model dropdown; typing **/model** opens it.
 
 Each chat has a project directory, defaulting to the directory pj was launched from (you can change it from the web UI). Relative tool paths resolve against it and shell commands run there, but the model can still reach other locations with absolute paths when you point it at them.
 
