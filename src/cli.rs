@@ -54,10 +54,8 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
     result
 }
 
-fn current_dir_string() -> Option<String> {
-    std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().to_string())
+fn default_workdir_string() -> Option<String> {
+    Some(DEFAULT_WORKDIR.to_string())
 }
 
 fn shorten_path_from_left(path: &str, max_width: usize) -> String {
@@ -150,7 +148,7 @@ impl App {
             model_index: 0,
             model_picker_open: false,
             delete_confirm: None,
-            workdir: current_dir_string(),
+            workdir: default_workdir_string(),
             tx,
             rx,
             pending_tool_calls: None,
@@ -169,7 +167,7 @@ impl App {
         if let Some(id) = self.active_chat_id
             && let Some(chat) = self.chats.iter().find(|chat| chat.id == id)
         {
-            self.workdir = chat.workdir.clone().or_else(current_dir_string);
+            self.workdir = chat.workdir.clone().or_else(default_workdir_string);
         }
     }
 
@@ -220,7 +218,7 @@ impl App {
     fn select_chat(&mut self, index: usize) {
         if index < self.chats.len() {
             self.active_chat_id = Some(self.chats[index].id);
-            self.workdir = self.chats[index].workdir.clone().or_else(current_dir_string);
+            self.workdir = self.chats[index].workdir.clone().or_else(default_workdir_string);
             self.message_scroll_back = 0;
             self.load_messages();
             self.refresh_pending_for_active_chat();
@@ -234,7 +232,7 @@ impl App {
             self.load_chats();
             self.sidebar_index = 0;
             self.active_chat_id = Some(chat.id);
-            self.workdir = chat.workdir.clone().or_else(current_dir_string);
+            self.workdir = chat.workdir.clone().or_else(default_workdir_string);
             self.message_scroll_back = 0;
             self.messages = vec![];
             self.input.clear();
@@ -777,7 +775,7 @@ fn render_model_bar(frame: &mut Frame, area: Rect, app: &App) {
     let model_width = UnicodeWidthStr::width(model_text.as_str());
     let remaining = (area.width as usize).saturating_sub(model_width);
     let dir_text = if remaining > 6 {
-        let dir = app.workdir.as_deref().unwrap_or(".");
+        let dir = app.workdir.as_deref().unwrap_or(DEFAULT_WORKDIR);
         let shortened = shorten_path_from_left(dir, remaining.saturating_sub(6));
         format!(" Dir: {shortened} ")
     } else {

@@ -17,6 +17,8 @@ use tools::ToolCall;
 
 pub type DbPool = Pool<SqliteConnectionManager>;
 
+pub const DEFAULT_WORKDIR: &str = "/tmp";
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum ChatActivityState {
     Idle,
@@ -389,13 +391,10 @@ pub fn list_chats(pool: &DbPool) -> Result<Vec<ChatSummary>, String> {
 }
 
 pub fn create_chat(pool: &DbPool) -> Result<ChatSummary, String> {
-    let launch_dir = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().to_string());
     let conn = pool.get().map_err(|e| format!("Pool: {e}"))?;
     conn.execute(
         "INSERT INTO chats (title, workdir) VALUES ('New Chat', ?1)",
-        params![launch_dir],
+        params![DEFAULT_WORKDIR],
     )
     .map_err(|e| format!("{e}"))?;
     let id = conn.last_insert_rowid();
@@ -718,21 +717,16 @@ pub fn get_coding_system_prompt() -> String {
 }
 
 fn chat_system_prompt(workdir: Option<&str>) -> String {
-    let launch_dir = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().to_string());
-    match workdir.map(str::to_string).or(launch_dir) {
-        Some(dir) => format!(
-            "{}\n\nProject directory for this conversation: {dir}. \
-             Relative tool paths are resolved against it and run_command runs there. \
-             Create and edit files there unless the user explicitly says otherwise. \
-             You are not limited to it: when the user says important information lives \
-             somewhere else, use absolute paths to read, search or run commands in that \
-             other directory too.",
-            get_coding_system_prompt()
-        ),
-        None => get_coding_system_prompt(),
-    }
+    let dir = workdir.unwrap_or(DEFAULT_WORKDIR);
+    format!(
+        "{}\n\nProject directory for this conversation: {dir}. \
+         Relative tool paths are resolved against it and run_command runs there. \
+         Create and edit files there unless the user explicitly says otherwise. \
+         You are not limited to it: when the user says important information lives \
+         somewhere else, use absolute paths to read, search or run commands in that \
+         other directory too.",
+        get_coding_system_prompt()
+    )
 }
 
 pub fn build_messages_from_db(pool: &DbPool, chat_id: i64) -> Result<Vec<OllamaChatMessage>, String> {
@@ -902,7 +896,8 @@ pub async fn run_chat_turn(
     let native_tcs = resp.message.tool_calls.clone().unwrap_or_default();
     let clean_text = tools::strip_tool_calls_from_text(&resp.message.content);
     let workdir = get_chat_workdir(pool, chat_id)?;
-    let base = workdir.as_deref().map(std::path::Path::new);
+    let base_path = workdir.as_deref().unwrap_or(DEFAULT_WORKDIR);
+    let base = Some(std::path::Path::new(base_path));
     let tool_calls = tools::normalize_tool_calls_in(
         &(if !native_tcs.is_empty() {
             native_tcs
@@ -956,7 +951,8 @@ pub async fn resolve_pending_tools(
     })?;
     delete_pending_tools(pool, chat_id)?;
     let workdir = get_chat_workdir(pool, chat_id)?;
-    let base = workdir.as_deref().map(std::path::Path::new);
+    let base_path = workdir.as_deref().unwrap_or(DEFAULT_WORKDIR);
+    let base = Some(std::path::Path::new(base_path));
 
     for tc in &calls {
         let result = if approved {

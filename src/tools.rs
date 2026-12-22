@@ -57,17 +57,16 @@ fn absolute_path_in(path: &str, base: Option<&Path>) -> String {
     if p.is_absolute() {
         p.to_string_lossy().to_string()
     } else {
-        match base.map(Path::to_path_buf).or_else(|| std::env::current_dir().ok()) {
-            Some(cwd) => cwd.join(p).to_string_lossy().to_string(),
-            None => p.to_string_lossy().to_string(),
-        }
+        base.map(Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from(crate::DEFAULT_WORKDIR))
+            .join(p)
+            .to_string_lossy()
+            .to_string()
     }
 }
 
 fn cwd_display() -> String {
-    std::env::current_dir()
-        .map(|d| d.to_string_lossy().to_string())
-        .unwrap_or_else(|_| ".".to_string())
+    crate::DEFAULT_WORKDIR.to_string()
 }
 
 pub fn normalize_tool_call_in(tool_call: &ToolCall, base: Option<&Path>) -> ToolCall {
@@ -322,9 +321,10 @@ pub fn execute_tool_with_base(tool_call: &ToolCall, base: Option<&Path>) -> Resu
                 .arg(cmd)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
-            if let Some(dir) = base {
-                command.current_dir(dir);
-            }
+            let dir = base
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from(crate::DEFAULT_WORKDIR));
+            command.current_dir(dir);
             let mut child = command
                 .spawn()
                 .map_err(|e| format!("run_command spawn error: {e}"))?;
