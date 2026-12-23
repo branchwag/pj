@@ -10,7 +10,8 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
-use std::io::{self, Write, stdout};
+use std::io::{self, IsTerminal, Write, stdout};
+use std::time::Instant;
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -121,6 +122,8 @@ struct App {
     pending_tool_calls: Option<(i64, Vec<ToolCall>)>,
     waiting_confirmation: bool,
     event_client: Option<EventClient>,
+    thinking_started_at: Option<Instant>,
+    show_thinking_timer: bool,
 }
 
 impl App {
@@ -154,6 +157,8 @@ impl App {
             pending_tool_calls: None,
             waiting_confirmation: false,
             event_client: EventClient::connect(&socket_path()),
+            thinking_started_at: None,
+            show_thinking_timer: thinking_timer_mode().show_terminal(),
         };
         app.load_chats();
         app
@@ -196,6 +201,17 @@ impl App {
 
     fn is_active_chat_loading(&self) -> bool {
         self.loading && self.loading_chat_id == self.active_chat_id
+    }
+
+    fn thinking_label(&self) -> String {
+        if !self.show_thinking_timer {
+            return "Thinking...".to_string();
+        }
+        let secs = self
+            .thinking_started_at
+            .map(|started| started.elapsed().as_secs())
+            .unwrap_or(0);
+        format!("Thinking... {secs}s")
     }
 
     fn has_pending_confirmation_for_active_chat(&self) -> bool {
@@ -335,6 +351,7 @@ impl App {
     fn start_turn(&mut self) {
         self.loading = true;
         self.loading_chat_id = self.active_chat_id;
+        self.thinking_started_at = Some(Instant::now());
         let chat_id = match self.loading_chat_id {
             Some(id) => id,
             None => return,
@@ -375,6 +392,7 @@ impl App {
     fn resolve(&mut self, chat_id: i64, approved: bool) {
         self.loading = true;
         self.loading_chat_id = Some(chat_id);
+        self.thinking_started_at = Some(Instant::now());
         if approved {
             let _ = publish_chat_change(&ChatChange::Activity {
                 id: chat_id,
@@ -643,7 +661,7 @@ fn draw_main(frame: &mut Frame, area: Rect, app: &App) {
 
         if app.is_active_chat_loading() {
             lines.push(Line::from(Span::styled(
-                "[AI] Thinking...",
+                format!("[AI] {}", app.thinking_label()),
                 Style::default().fg(Color::Yellow),
             )));
         }
@@ -887,7 +905,10 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw("  "),
-            Span::styled(" Thinking... ", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                format!(" {} ", app.thinking_label()),
+                Style::default().fg(Color::Yellow),
+            ),
         ]))
     } else if app.waiting_confirmation {
         Paragraph::new(Line::from(vec![
@@ -947,6 +968,7 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 CliEvent::TextReady { chat_id, .. } => {
                     app.loading = false;
                     app.loading_chat_id = None;
+                    app.thinking_started_at = None;
                     if app.active_chat_id == Some(chat_id) {
                         app.load_messages();
                     }
@@ -954,6 +976,7 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 CliEvent::ToolCallsPending { chat_id } => {
                     app.loading = false;
                     app.loading_chat_id = None;
+                    app.thinking_started_at = None;
                     if app.active_chat_id == Some(chat_id) {
                         app.load_messages();
                         if let Ok(Some(calls)) = load_pending_tools(&app.pool, chat_id) {
@@ -969,6 +992,7 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
                 CliEvent::Error { chat_id, message } => {
                     app.loading = false;
                     app.loading_chat_id = None;
+                    app.thinking_started_at = None;
                     let _ = add_message(
                         &app.pool,
                         chat_id,
@@ -1207,13 +1231,49 @@ async fn run_one_shot(pool: &DbPool, question: &str) {
     let _ = publish_chat_change(&ChatChange::Upsert { id: chat.id });
 
     println!("You: {question}");
-    print!("AI: ");
-    io::stdout().flush().ok();
     run_cli_turn(pool, chat.id, &ollama_url, &model).await;
 }
 
+async fn await_with_thinking_timer<F>(
+    future: F,
+    show_timer: bool,
+    prefix: &str,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    if !show_timer {
+        if !prefix.is_empty() {
+            print!("{prefix}");
+            io::stdout().flush().ok();
+        }
+        return future.await;
+    }
+    let started = Instant::now();
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut future = std::pin::pin!(future);
+    loop {
+        tokio::select! {
+            output = &mut future => {
+                print!("\r\x1b[2K{prefix}");
+                io::stdout().flush().ok();
+                return output;
+            }
+            _ = interval.tick() => {
+                let secs = started.elapsed().as_secs();
+                print!("\r\x1b[2K{prefix}Thinking... {secs}s");
+                io::stdout().flush().ok();
+            }
+        }
+    }
+}
+
 async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str) {
-    let mut turn = run_chat_turn(pool, ollama_url, model, chat_id).await;
+    let show_timer = thinking_timer_mode().show_terminal() && io::stdout().is_terminal();
+    let mut turn =
+        await_with_thinking_timer(run_chat_turn(pool, ollama_url, model, chat_id), show_timer, "AI: ")
+            .await;
     loop {
         match turn {
             Ok(TurnOutcome::Reply(text)) => {
@@ -1232,7 +1292,12 @@ async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str
                 let mut input = String::new();
                 io::stdin().read_line(&mut input).ok();
                 let approved = input.trim().eq_ignore_ascii_case("y");
-                turn = resolve_pending_tools(pool, ollama_url, model, chat_id, approved).await;
+                turn = await_with_thinking_timer(
+                    resolve_pending_tools(pool, ollama_url, model, chat_id, approved),
+                    show_timer,
+                    "",
+                )
+                .await;
             }
             Err(e) => {
                 eprintln!("\nError: {e}");
@@ -1301,8 +1366,6 @@ async fn run_plain_loop(pool: &DbPool) {
         let _ = add_message(pool, chat.id, "user", &question, None);
         let _ = publish_chat_change(&ChatChange::Upsert { id: chat.id });
 
-        print!("AI: ");
-        io::stdout().flush().ok();
         run_cli_turn(pool, chat.id, &ollama_url, &model).await;
         println!();
     }

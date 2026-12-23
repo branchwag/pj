@@ -19,6 +19,65 @@ pub type DbPool = Pool<SqliteConnectionManager>;
 
 pub const DEFAULT_WORKDIR: &str = "/tmp";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinkingTimerMode {
+    Off,
+    Web,
+    Terminal,
+    Both,
+}
+
+impl ThinkingTimerMode {
+    pub fn from_config(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" => Some(Self::Off),
+            "web" | "webui" | "web-ui" => Some(Self::Web),
+            "terminal" | "cli" | "tui" => Some(Self::Terminal),
+            "both" | "all" | "true" => Some(Self::Both),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Web => "web",
+            Self::Terminal => "terminal",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn show_web(self) -> bool {
+        matches!(self, Self::Web | Self::Both)
+    }
+
+    pub fn show_terminal(self) -> bool {
+        matches!(self, Self::Terminal | Self::Both)
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    match env::var("PJ_CONFIG") {
+        Ok(path) if !path.trim().is_empty() => PathBuf::from(path),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("pj.config.json"),
+    }
+}
+
+pub fn thinking_timer_mode() -> ThinkingTimerMode {
+    let default = ThinkingTimerMode::Both;
+    let Ok(text) = std::fs::read_to_string(config_path()) else {
+        return default;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return default;
+    };
+    value
+        .get("thinking_timer")
+        .and_then(|v| v.as_str())
+        .and_then(ThinkingTimerMode::from_config)
+        .unwrap_or(default)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum ChatActivityState {
     Idle,

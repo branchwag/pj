@@ -521,6 +521,15 @@ async fn health(model_data: web::Data<RwLock<String>>) -> Result<HttpResponse> {
     })))
 }
 
+async fn handle_config() -> Result<HttpResponse> {
+    let mode = thinking_timer_mode();
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "thinking_timer": mode.as_str(),
+        "thinking_timer_web": mode.show_web(),
+        "thinking_timer_terminal": mode.show_terminal(),
+    })))
+}
+
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
@@ -569,6 +578,7 @@ async fn main() -> std::io::Result<()> {
             .route("/api/model", web::get().to(handle_get_model))
             .route("/api/model", web::put().to(handle_set_model))
             .route("/api/models", web::get().to(handle_list_models))
+            .route("/api/config", web::get().to(handle_config))
             .route("/health", web::get().to(health))
             .service(fs::Files::new("/", "./static").index_file("index.html"))
     })

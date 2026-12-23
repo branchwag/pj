@@ -749,6 +749,8 @@
 
       let isLoading = false;
       let loadingChatId = null;
+      let loadingStartedAt = 0;
+      let showThinkingTimer = false;
       let activeChatId = null;
       let chats = [];
       let pendingToolCalls = [];
@@ -796,6 +798,23 @@
 
       function isActiveChatLoading() {
         return getActiveChatActivityState() === "thinking";
+      }
+
+      function getThinkingStartedAt() {
+        if (isLoading && loadingChatId !== null && loadingChatId === activeChatId) {
+          return loadingStartedAt || Date.now();
+        }
+        if (activeChatId === null || activeChatId === undefined) return null;
+        const entry = sharedActivityByChat[activeChatId];
+        if (entry && entry.state === "thinking") return entry.at;
+        return null;
+      }
+
+      function formatThinkingLabel(base = "Thinking...") {
+        if (!showThinkingTimer) return base;
+        const started = getThinkingStartedAt();
+        const secs = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0;
+        return base + " " + secs + "s";
       }
 
       function syncComposerState() {
@@ -1044,16 +1063,22 @@
         return messageDiv;
       }
 
-      function addLoadingMessage(text = "Thinking...") {
+      function addLoadingMessage(text = null) {
         let loadingDiv = document.getElementById("loadingMessage");
+        const created = !loadingDiv;
         if (!loadingDiv) {
           loadingDiv = document.createElement("div");
           loadingDiv.className = "message loading";
           loadingDiv.id = "loadingMessage";
           chatContainer.appendChild(loadingDiv);
         }
-        loadingDiv.textContent = text;
-        chatContainer.scrollTop = chatContainer.scrollHeight;
+        const resolvedText = text === null ? formatThinkingLabel() : text;
+        if (loadingDiv.textContent !== resolvedText) {
+          loadingDiv.textContent = resolvedText;
+        }
+        if (created) {
+          chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
         return loadingDiv;
       }
 
@@ -1072,7 +1097,7 @@
         }
         const activity = getActiveChatActivityState();
         if (activity === "thinking") {
-          addLoadingMessage("Thinking...");
+          addLoadingMessage();
         } else if (activity === "awaiting_tool_confirmation" && pendingChatId !== activeChatId) {
           addLoadingMessage("Awaiting tool confirmation in another client...");
         } else {
@@ -1458,6 +1483,14 @@
         maybeRefreshChatsWithFallback();
       }, 1000);
 
+      setInterval(() => {
+        if (!showThinkingTimer || getActiveChatActivityState() !== "thinking") return;
+        const loadingDiv = document.getElementById("loadingMessage");
+        if (loadingDiv) {
+          loadingDiv.textContent = formatThinkingLabel();
+        }
+      }, 250);
+
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
           maybeRefreshChatsWithFallback();
@@ -1559,6 +1592,7 @@
 
         isLoading = true;
         loadingChatId = requestChatId;
+        loadingStartedAt = Date.now();
         syncComposerState();
         addLoadingMessage();
 
@@ -1602,6 +1636,7 @@
         } finally {
           isLoading = false;
           loadingChatId = null;
+          loadingStartedAt = 0;
           syncComposerState();
           messageInput.focus();
         }
@@ -1618,6 +1653,7 @@
         toolModal.classList.remove("visible");
         isLoading = true;
         loadingChatId = requestChatId;
+        loadingStartedAt = Date.now();
         syncComposerState();
         addLoadingMessage();
 
@@ -1670,6 +1706,7 @@
         } finally {
           isLoading = false;
           loadingChatId = null;
+          loadingStartedAt = 0;
           syncComposerState();
           messageInput.focus();
         }
@@ -1682,6 +1719,7 @@
         toolModal.classList.remove("visible");
         isLoading = true;
         loadingChatId = requestChatId;
+        loadingStartedAt = Date.now();
         syncComposerState();
         addLoadingMessage();
 
@@ -1724,6 +1762,7 @@
         } finally {
           isLoading = false;
           loadingChatId = null;
+          loadingStartedAt = 0;
           syncComposerState();
           messageInput.focus();
         }
@@ -1828,6 +1867,20 @@
         modelSelect.title = `Model in use: ${current}`;
       }
 
+      async function loadConfig() {
+        try {
+          const res = await fetch("/api/config", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          showThinkingTimer = Boolean(data.thinking_timer_web);
+          if (getActiveChatActivityState() === "thinking") {
+            addLoadingMessage();
+          }
+        } catch (e) {
+          console.error("Failed to load config:", e);
+        }
+      }
+
       async function loadModel() {
         try {
           const res = await fetch("/api/models");
@@ -1863,6 +1916,7 @@
       modelSelect.addEventListener("change", changeModel);
 
       loadChats();
+      loadConfig();
       connectChatEvents();
       loadModel();
       messageInput.focus();

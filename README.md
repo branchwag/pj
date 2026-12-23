@@ -36,6 +36,25 @@ A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain
 5. **Access the app**:
    Open your browser to [http://localhost:8080](http://localhost:8080)
 
+## Configuration
+
+Optional settings live in `pj.config.json` in the project root (override the path with the `PJ_CONFIG` environment variable). The default file is:
+
+```json
+{
+  "thinking_timer": "both"
+}
+```
+
+`thinking_timer` controls the live seconds counter shown next to “Thinking...”:
+
+- `"web"` — Web UI only
+- `"terminal"` — terminal app only (TUI, plain mode, and one-shot)
+- `"both"` — Web UI and terminal app (default)
+- `"off"` — hide the timer
+
+Restart the terminal app or refresh the web page after editing the config file.
+
 ## Model Presets
 
 pj supports model presets for easy speed/quality tuning. Set `MODEL_PRESET` to choose one:

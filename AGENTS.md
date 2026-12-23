@@ -58,6 +58,7 @@ data/       — SQLite database (chat.db)
   - `GET /api/model` — current in-memory model
   - `GET /api/models` — current model plus available Ollama models
   - `PUT /api/model` — change in-memory model (`{model: "..."}`)
+  - `GET /api/config` — non-secret runtime config (`thinking_timer` mode and web/terminal flags)
   - `GET /api/events` — server-sent events for chat change sync
   - `GET /health` — `{"status":"ok","model":...}` for readiness and active-model display
   - `POST /api/write-file` — direct web save helper for code blocks
@@ -76,6 +77,10 @@ Because pending approvals live in the database (not memory), either surface can 
 ### Per-chat working directory
 
 Chats have an optional `workdir`. New chats default it to `/tmp`. When set, the engine resolves relative tool paths against it, runs `run_command` inside it, and appends it to the system prompt so the model creates files in the user's project instead of pj's own directory. When unset, behavior falls back to `/tmp`. Absolute paths outside the workdir are still allowed, so the model can look elsewhere when the user points it at another location. Tool execution enforces this in Rust (`execute_tool_with_base`, `normalize_tool_calls_in`); the prompt only tells the model where to put things.
+
+### Config file
+
+`pj.config.json` in the project root (or the path in `PJ_CONFIG`) controls user settings shared by both binaries. Currently it holds `thinking_timer`, with values `off`, `web`, `terminal`, or `both` (default `both`). It enables the live seconds counter beside the “Thinking...” indicator in the web UI and/or terminal surfaces. The web UI reads it through `GET /api/config`.
 
 ### Ollama Integration
 
