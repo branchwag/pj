@@ -48,9 +48,11 @@ A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain
 ## Configuration
 
 `pj.config.json` in the project root controls the app (override the path with the
-`PJ_CONFIG` environment variable). Every setting is optional; environment
-variables with the same uppercase name still work and take precedence, which
-keeps headless/CI overrides possible without requiring shell configuration.
+`PJ_CONFIG` environment variable). Every setting is optional. The matching
+environment variables `MODEL_NAME`, `MODEL_PRESET`, `OLLAMA_URL`, `DATABASE_URL`,
+and `PORT` override the config file when set, which keeps headless/CI overrides
+possible without requiring shell configuration; `thinking_timer` is read from
+the config file.
 
 - `thinking_timer` — live seconds counter next to “Thinking...”:
   - `"web"` — Web UI only
@@ -63,8 +65,15 @@ keeps headless/CI overrides possible without requiring shell configuration.
 - `model_preset` — `speed`, `balanced` (default), `quality`, or `local-*`
 - `port` — web server port (default `8080`)
 
-Restart the terminal app or server after editing startup settings; refresh the
-web page after changing `thinking_timer`.
+### Hot reload and `/restart`
+
+pj reloads what it safely can without restarting:
+
+- `thinking_timer`, `ollama_url`, and `model_name`/`model_preset` (when no model has been picked in the UI or CLI) are re-read live from `pj.config.json`.
+- `prompts/coding_system_prompt.txt` is read at the start of every turn, so prompt edits apply to the next message. Delete the file to fall back to the built-in prompt.
+- Static web assets are served from disk, so a browser refresh picks up UI changes.
+
+Startup-only changes — `port`, `database_url`, `Cargo.toml`/`Cargo.lock`, `src/*.rs`, or a rebuilt binary — cannot be swapped into a running process. Both the web UI and the interactive CLI (TUI and plain mode) detect these changes and show a restart prompt. Type `/restart` in either surface to rebuild with `cargo build --release` and restart pj; the CLI restarts itself and also asks a running `pj-web` server to restart. The web UI shows a banner with the detected reasons and a restarting status.
 
 ## Model Presets
 
@@ -90,7 +99,7 @@ A command-line interface is available for chatting from the terminal. The fullsc
 
 Each chat has a project directory, defaulting to `/tmp` (you can change it from the web UI). Relative tool paths resolve against it and shell commands run there, but the model can still reach other locations with absolute paths when you point it at them.
 
-In plain mode, **/model** lists the available Ollama models and **/model NAME** switches to one for the rest of the session.
+In plain mode, **/model** lists the available Ollama models and **/model NAME** switches to one for the rest of the session. In both TUI and plain mode, **/restart** rebuilds and restarts pj (applying startup-only changes such as source edits or config changes to `port`/`database_url`).
 
 Install the CLI and web server with `cargo install --path .` to run `pj` and
 `pj-web` from anywhere; no `~/.bashrc` alias or environment variables are

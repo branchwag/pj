@@ -7,9 +7,16 @@ use log::info;
 use pj::*;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
+
+#[derive(Default)]
+struct RestartControl {
+    restarting: AtomicBool,
+    error: Mutex<Option<String>>,
+}
 
 async fn handle_list_chats(pool: web::Data<DbPool>) -> Result<HttpResponse> {
     let pool = pool.get_ref().clone();
@@ -521,13 +528,59 @@ async fn health(model_data: web::Data<RwLock<String>>) -> Result<HttpResponse> {
     })))
 }
 
-async fn handle_config() -> Result<HttpResponse> {
+async fn handle_config(
+    monitor: web::Data<ChangeMonitor>,
+    control: web::Data<RestartControl>,
+    model_data: web::Data<RwLock<String>>,
+) -> Result<HttpResponse> {
     let mode = thinking_timer_mode();
+    let status = monitor.check();
+    let model = current_model(&model_data)?;
+    let restarting = control.restarting.load(Ordering::SeqCst);
+    let restart_error = control
+        .error
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
     Ok(HttpResponse::Ok().json(serde_json::json!({
         "thinking_timer": mode.as_str(),
         "thinking_timer_web": mode.show_web(),
         "thinking_timer_terminal": mode.show_terminal(),
+        "model": model,
+        "restart_required": status.required,
+        "restart_reasons": status.reasons,
+        "restarting": restarting,
+        "restart_error": restart_error,
     })))
+}
+
+async fn handle_restart(control: web::Data<RestartControl>) -> Result<HttpResponse> {
+    if control.restarting.swap(true, Ordering::SeqCst) {
+        return Ok(HttpResponse::Accepted()
+            .json(serde_json::json!({"ok": true, "restarting": true})));
+    }
+    if let Ok(mut slot) = control.error.lock() {
+        *slot = None;
+    }
+    let task_control = control.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let result = match tokio::task::spawn_blocking(rebuild_release).await {
+            Ok(result) => result,
+            Err(e) => Err(format!("build task failed: {e}")),
+        };
+        match result {
+            Ok(()) => restart_web_process(),
+            Err(e) => {
+                log::error!("Restart failed: {e}");
+                if let Ok(mut slot) = task_control.error.lock() {
+                    *slot = Some(e);
+                }
+                task_control.restarting.store(false, Ordering::SeqCst);
+            }
+        }
+    });
+    Ok(HttpResponse::Accepted().json(serde_json::json!({"ok": true, "restarting": true})))
 }
 
 #[actix_web::main]
@@ -550,6 +603,27 @@ async fn main() -> std::io::Result<()> {
     let pool_data = web::Data::new(pool);
     let event_tx_data = web::Data::new(event_tx);
     let model_data = web::Data::new(RwLock::new(model));
+    let monitor_data = web::Data::new(ChangeMonitor::new());
+    let restart_control = web::Data::new(RestartControl::default());
+
+    let pool_reload = pool_data.get_ref().clone();
+    let model_reload = model_data.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if stored_selected_model(&pool_reload).is_none() {
+                let resolved = resolve_model();
+                if let Ok(mut live) = model_reload.write()
+                    && *live != resolved
+                {
+                    info!("Config model changed live: {resolved}");
+                    *live = resolved;
+                }
+            }
+        }
+    });
 
     HttpServer::new(move || {
         let cors = Cors::default()
@@ -562,6 +636,8 @@ async fn main() -> std::io::Result<()> {
             .app_data(pool_data.clone())
             .app_data(event_tx_data.clone())
             .app_data(model_data.clone())
+            .app_data(monitor_data.clone())
+            .app_data(restart_control.clone())
             .wrap(cors)
             .wrap(DefaultHeaders::new().add(("Cache-Control", "no-store")))
             .route("/api/chat", web::post().to(handle_chat))
@@ -579,10 +655,12 @@ async fn main() -> std::io::Result<()> {
             .route("/api/model", web::put().to(handle_set_model))
             .route("/api/models", web::get().to(handle_list_models))
             .route("/api/config", web::get().to(handle_config))
+            .route("/api/restart", web::post().to(handle_restart))
             .route("/health", web::get().to(health))
             .service(fs::Files::new("/", "./static").index_file("index.html"))
     })
     .bind(("0.0.0.0", port))?
+    .shutdown_timeout(2)
     .run()
     .await
 }

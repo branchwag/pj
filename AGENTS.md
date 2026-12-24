@@ -44,6 +44,7 @@ src/
 static/     — Web UI frontend (HTML/JS/CSS)
   fonts/    — Bundled web fonts including local CJK coverage
   vendor/   — Vendored marked.js + KaTeX for offline markdown/LaTeX rendering in chat messages
+prompts/    — Hot-reloadable prompt files (coding_system_prompt.txt read per turn; built-in fallback in lib.rs)
 data/       — SQLite database (chat.db)
 ```
 
@@ -58,12 +59,13 @@ data/       — SQLite database (chat.db)
   - `GET /api/model` — current in-memory model
   - `GET /api/models` — current model plus available Ollama models
   - `PUT /api/model` — change in-memory model (`{model: "..."}`)
-  - `GET /api/config` — non-secret runtime config (`thinking_timer` mode and web/terminal flags)
+  - `GET /api/config` — non-secret runtime config (`thinking_timer` mode and web/terminal flags, current model, restart-required reasons, restarting flag, last restart error)
+  - `POST /api/restart` — rebuild with `cargo build --release` in the background and restart the server (systemd user unit when running under systemd, otherwise delayed self-reexec); returns `202`
   - `GET /api/events` — server-sent events for chat change sync
   - `GET /health` — `{"status":"ok","model":...}` for readiness and active-model display
   - `POST /api/write-file` — direct web save helper for code blocks
   - CRUD for chats/messages
-- **pj** (`cli.rs`): default interactive mode, plain terminal mode (`--plain`), fullscreen TUI (`--tui`), or one-shot (pass question as args). Shares the same SQLite DB as the web UI.
+- **pj** (`cli.rs`): default interactive mode, plain terminal mode (`--plain`), fullscreen TUI (`--tui`), or one-shot (pass question as args). Shares the same SQLite DB as the web UI. `/restart` rebuilds, asks a running `pj-web` to restart, then re-execs the CLI binary; `/model` switches models.
 
 ### Shared agent engine
 
@@ -80,7 +82,14 @@ Chats have an optional `workdir`. New chats default it to `/tmp`. When set, the 
 
 ### Config file
 
-`pj.config.json` in the project root (or the path in `PJ_CONFIG`) controls user settings shared by both binaries: `thinking_timer`, `ollama_url`, `database_url`, `model_name`, `model_preset`, and `port`. Matching environment variables override config values. `thinking_timer` takes `off`, `web`, `terminal`, or `both` (default `both`) and enables the live seconds counter beside the “Thinking...” indicator in the web UI and/or terminal surfaces. The web UI reads it through `GET /api/config`.
+`pj.config.json` in the project root (or the path in `PJ_CONFIG`) controls user settings shared by both binaries: `thinking_timer`, `ollama_url`, `database_url`, `model_name`, `model_preset`, and `port`. Matching `MODEL_NAME`, `MODEL_PRESET`, `OLLAMA_URL`, `DATABASE_URL`, and `PORT` environment variables override config values; `thinking_timer` is config-file only. `thinking_timer` takes `off`, `web`, `terminal`, or `both` (default `both`) and enables the live seconds counter beside the “Thinking...” indicator in the web UI and/or terminal surfaces. The web UI reads it through `GET /api/config`.
+
+### Hot reload and restart detection
+
+- Live-reloaded: `thinking_timer`, `ollama_url`, `model_name`/`model_preset` (when no `selected_model` is stored in the DB settings table in the web server/TUI; plain mode refreshes before each turn), and `prompts/coding_system_prompt.txt` (read per turn via `get_coding_system_prompt()`, falling back to the compiled default).
+- Startup-only: `port`, `database_url`, `Cargo.toml`/`Cargo.lock`, `src/*.rs`, and the running binary. `ChangeMonitor` in `lib.rs` snapshots sources, binary stamp, and startup config at process start and reports `RestartStatus { required, reasons }` when any differ.
+- `pj-web` exposes the status through `GET /api/config`; the frontend polls it every 2s and shows a banner asking for `/restart`. The CLI TUI refreshes `ChangeMonitor` in its loop and renders a banner; plain mode prints a background notice. `/restart` (in either surface) rebuilds with `cargo build --release` and restarts: `pj-web` uses `systemctl --user restart --no-block <unit>` when its cgroup identifies a user service, otherwise a delayed self-reexec; the CLI also POSTs `/api/restart` to a running web server and then `exec`s its own rebuilt binary.
+- `rebuild_release()` finds cargo via `CARGO`, `$HOME/.cargo/bin/cargo`, or `PATH` because the systemd user service PATH may not include rustup's bin directory.
 
 ### Ollama Integration
 

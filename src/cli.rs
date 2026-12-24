@@ -11,7 +11,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, IsTerminal, Write, stdout};
-use std::time::Instant;
+use std::os::unix::process::CommandExt;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -124,10 +125,14 @@ struct App {
     event_client: Option<EventClient>,
     thinking_started_at: Option<Instant>,
     show_thinking_timer: bool,
+    monitor: ChangeMonitor,
+    restart_status: RestartStatus,
+    restart_requested: bool,
+    last_live_check: Instant,
 }
 
 impl App {
-    fn new(pool: DbPool) -> Self {
+    fn new(pool: DbPool, monitor: ChangeMonitor) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let ollama_url = ollama_url();
         let model = resolve_model_with_store(&pool);
@@ -159,9 +164,32 @@ impl App {
             event_client: EventClient::connect(&socket_path()),
             thinking_started_at: None,
             show_thinking_timer: thinking_timer_mode().show_terminal(),
+            monitor,
+            restart_status: RestartStatus::default(),
+            restart_requested: false,
+            last_live_check: Instant::now(),
         };
         app.load_chats();
         app
+    }
+
+    fn refresh_live_state(&mut self) {
+        if self.last_live_check.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_live_check = Instant::now();
+        self.restart_status = self.monitor.check();
+        self.show_thinking_timer = thinking_timer_mode().show_terminal();
+        let new_url = ollama_url();
+        if new_url != self.ollama_url {
+            self.ollama_url = new_url;
+        }
+        if stored_selected_model(&self.pool).is_none() {
+            let resolved = resolve_model();
+            if resolved != self.model {
+                self.model = resolved;
+            }
+        }
     }
 
     fn load_chats(&mut self) {
@@ -772,6 +800,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from("  d / Del      Delete selected chat"),
         Line::from("  Shift+~      Toggle chat history"),
         Line::from("  /model       Change model"),
+        Line::from("  /restart     Rebuild and restart pj"),
         Line::from("  Esc / Ctrl+c Quit"),
         Line::from("  ?            Toggle this help"),
         Line::from(""),
@@ -860,16 +889,48 @@ fn draw_delete_confirm(frame: &mut Frame, area: Rect) {
     frame.render_widget(confirm, popup);
 }
 
+fn draw_restart_banner(frame: &mut Frame, area: Rect, app: &App) {
+    let text = format!(
+        " Restart required ({}). Type /restart to rebuild and restart pj. ",
+        app.restart_status.reasons.join("; ")
+    );
+    let banner = Paragraph::new(Line::from(Span::styled(
+        text,
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )));
+    frame.render_widget(banner, area);
+}
+
 fn ui(frame: &mut Frame, app: &App, show_help: bool) {
     let area = frame.area();
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
+    let restart_required = app.restart_status.required;
+    let constraints = if restart_required {
+        vec![
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(1),
-        ])
+        ]
+    } else {
+        vec![
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ]
+    };
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
         .split(area);
+    let (main_area, footer_area) = if restart_required {
+        draw_restart_banner(frame, outer[1], app);
+        (outer[2], outer[3])
+    } else {
+        (outer[1], outer[2])
+    };
 
     if show_help {
         let help_area = Rect {
@@ -879,7 +940,7 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
             height: area.height * 2 / 3,
         };
         draw_help(frame, help_area);
-        render_model_bar(frame, outer[2], app);
+        render_model_bar(frame, footer_area, app);
         return;
     }
 
@@ -887,12 +948,12 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(30), Constraint::Min(1)])
-            .split(outer[1]);
+            .split(main_area);
 
         draw_sidebar(frame, chunks[0], app);
         draw_main(frame, chunks[1], app);
     } else {
-        draw_main(frame, outer[1], app);
+        draw_main(frame, main_area, app);
     }
 
     let top_bar = if app.loading {
@@ -944,23 +1005,24 @@ fn ui(frame: &mut Frame, app: &App, show_help: bool) {
         ]))
     };
     frame.render_widget(top_bar, outer[0]);
-    render_model_bar(frame, outer[2], app);
+    render_model_bar(frame, footer_area, app);
     if app.model_picker_open {
-        draw_model_picker(frame, outer[1], app);
+        draw_model_picker(frame, main_area, app);
     }
     if app.delete_confirm.is_some() {
-        draw_delete_confirm(frame, outer[1]);
+        draw_delete_confirm(frame, main_area);
     }
 }
 
-fn run_tui(pool: DbPool) -> io::Result<()> {
+fn run_tui(pool: DbPool, monitor: ChangeMonitor) -> io::Result<bool> {
     let mut terminal = init_terminal()?;
-    let mut app = App::new(pool);
+    let mut app = App::new(pool, monitor);
     let mut show_help = false;
 
     terminal.clear()?;
 
     while !app.exit {
+        app.refresh_live_state();
         terminal.draw(|f| ui(f, &app, show_help))?;
 
         if let Ok(event) = app.rx.try_recv() {
@@ -1165,7 +1227,7 @@ fn run_tui(pool: DbPool) -> io::Result<()> {
     }
 
     restore_terminal()?;
-    Ok(())
+    Ok(app.restart_requested)
 }
 
 fn handle_sidebar_key(app: &mut App, key: KeyEvent) {
@@ -1189,8 +1251,13 @@ fn handle_input_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Enter => {
             let input = app.input.trim().to_string();
+            let normalized = input.to_ascii_lowercase();
             if input == "/exit" {
                 app.input.clear();
+                app.exit = true;
+            } else if normalized == "/restart" || normalized == "/restart pj" {
+                app.input.clear();
+                app.restart_requested = true;
                 app.exit = true;
             } else if input.eq_ignore_ascii_case("/model") {
                 app.input.clear();
@@ -1307,20 +1374,42 @@ async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str
     }
 }
 
-async fn run_plain_loop(pool: &DbPool) {
-    let ollama_url = ollama_url();
+async fn run_plain_loop(pool: &DbPool, monitor: ChangeMonitor) -> bool {
     let mut model = resolve_model_with_store(pool);
+    let mut restart_requested = false;
+
+    let notice_monitor = monitor.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut shown: Vec<String> = Vec::new();
+        loop {
+            tick.tick().await;
+            let status = notice_monitor.check();
+            if status.required && status.reasons != shown {
+                shown = status.reasons.clone();
+                println!(
+                    "\n[restart required] {} — type /restart to rebuild and restart pj.",
+                    status.reasons.join("; ")
+                );
+                print!("You: ");
+                io::stdout().flush().ok();
+            } else if !status.required && !shown.is_empty() {
+                shown.clear();
+            }
+        }
+    });
 
     let chat = match create_chat(pool) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Error: {e}");
-            return;
+            return false;
         }
     };
     let _ = publish_chat_change(&ChatChange::Upsert { id: chat.id });
 
-    println!("pj plain mode. Type /exit to quit.\n");
+    println!("pj plain mode. Type /model NAME to switch models, /restart to rebuild and restart, /exit to quit.\n");
 
     loop {
         print!("You: ");
@@ -1336,9 +1425,21 @@ async fn run_plain_loop(pool: &DbPool) {
         if question.is_empty() {
             continue;
         }
+        let normalized = question.to_ascii_lowercase();
         if question == "/exit" {
             break;
         }
+        if normalized == "/restart" || normalized == "/restart pj" {
+            restart_requested = true;
+            break;
+        }
+        if stored_selected_model(pool).is_none() {
+            let resolved = resolve_model();
+            if resolved != model {
+                model = resolved;
+            }
+        }
+        let ollama_url = ollama_url();
 
         let mut parts = question.splitn(2, char::is_whitespace);
         if parts.next().is_some_and(|command| command.eq_ignore_ascii_case("/model")) {
@@ -1369,6 +1470,27 @@ async fn run_plain_loop(pool: &DbPool) {
         run_cli_turn(pool, chat.id, &ollama_url, &model).await;
         println!();
     }
+    restart_requested
+}
+
+fn perform_cli_restart() -> ! {
+    eprintln!("Rebuilding and restarting pj...");
+    if let Err(e) = rebuild_release() {
+        eprintln!("Build failed, not restarting:\n{e}");
+        std::process::exit(1);
+    }
+    let _ = request_web_restart(server_port());
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("Cannot determine executable path for restart: {e}");
+            std::process::exit(1);
+        }
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let err = std::process::Command::new(&exe).args(&args).exec();
+    eprintln!("Failed to restart pj: {err}");
+    std::process::exit(1);
 }
 
 #[tokio::main]
@@ -1379,19 +1501,32 @@ async fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 && args[1] == "--plain" {
-        run_plain_loop(&pool).await;
+        let monitor = ChangeMonitor::new();
+        if run_plain_loop(&pool, monitor).await {
+            perform_cli_restart();
+        }
     } else if args.len() > 1 && args[1] == "--tui" {
-        if let Err(e) = run_tui(pool) {
-            eprintln!("TUI error: {e}");
-            let _ = restore_terminal();
+        let monitor = ChangeMonitor::new();
+        match run_tui(pool, monitor) {
+            Ok(true) => perform_cli_restart(),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("TUI error: {e}");
+                let _ = restore_terminal();
+            }
         }
     } else if args.len() > 1 {
         let question = args[1..].join(" ");
         run_one_shot(&pool, &question).await;
     } else {
-        if let Err(e) = run_tui(pool) {
-            eprintln!("TUI error: {e}");
-            let _ = restore_terminal();
+        let monitor = ChangeMonitor::new();
+        match run_tui(pool, monitor) {
+            Ok(true) => perform_cli_restart(),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("TUI error: {e}");
+                let _ = restore_terminal();
+            }
         }
     }
 }

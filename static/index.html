@@ -209,6 +209,26 @@
         gap: 0.75rem;
       }
 
+      .restart-banner {
+        display: none;
+        padding: 0.5rem 1rem;
+        background: #451a03;
+        border-bottom: 1px solid #f59e0b;
+        color: #fde68a;
+        font-size: 0.85rem;
+        font-family: var(--font-ui);
+      }
+
+      .restart-banner.visible {
+        display: block;
+      }
+
+      .restart-banner.error {
+        background: #450a0a;
+        border-bottom-color: #ef4444;
+        color: #fecaca;
+      }
+
       .chat-container {
         flex: 1;
         overflow-y: auto;
@@ -696,6 +716,7 @@
           title="Where the agent creates and edits files for this chat. Leave empty to use /tmp."
         />
       </div>
+      <div class="restart-banner" id="restartBanner"></div>
       <div class="chat-container" id="chatContainer">
         <div class="empty-state" id="emptyState">Select a chat or create a new one</div>
       </div>
@@ -741,6 +762,7 @@
       const modelBar = document.getElementById("modelBar");
       const modelSelect = document.getElementById("modelSelect");
       const newChatBtn = document.getElementById("newChatBtn");
+      const restartBanner = document.getElementById("restartBanner");
 
       const toolModal = document.getElementById("toolModal");
       const toolCallsList = document.getElementById("toolCallsList");
@@ -766,6 +788,12 @@
       let lastKnownChatIds = new Set();
       let chatRefreshInFlight = null;
       let pendingImages = [];
+      let serverRestartRequired = false;
+      let serverRestartReasons = [];
+      let serverRestarting = false;
+      let restartInProgress = false;
+      let restartError = null;
+      let restartServerDown = false;
 
       const CHAT_EVENT_STALE_MS = 20000;
       const CHAT_RECONNECT_CHECK_MS = 5000;
@@ -1570,6 +1598,12 @@
         const message = messageInput.value.trim();
         if ((!message && pendingImages.length === 0) || isLoading) return;
 
+        if (message.toLowerCase() === "/restart" || message.toLowerCase() === "/restart pj") {
+          messageInput.value = "";
+          await triggerRestart();
+          return;
+        }
+
         if (message.toLowerCase() === "/model" && pendingImages.length === 0) {
           messageInput.value = "";
           await loadModel();
@@ -1867,16 +1901,90 @@
         modelSelect.title = `Model in use: ${current}`;
       }
 
+      function renderRestartBanner() {
+        if (!restartBanner) return;
+        let text = "";
+        let isError = false;
+        if (restartError) {
+          text = "Restart failed: " + restartError;
+          isError = true;
+        } else if (restartInProgress || serverRestarting) {
+          text = "Restarting pj... waiting for server";
+        } else if (serverRestartRequired) {
+          const reasons = serverRestartReasons.length
+            ? " (" + serverRestartReasons.join("; ") + ")"
+            : "";
+          text = "Restart required" + reasons + ". Type /restart to rebuild and restart pj.";
+        }
+        if (!text) {
+          restartBanner.classList.remove("visible");
+          restartBanner.classList.remove("error");
+          restartBanner.textContent = "";
+          return;
+        }
+        restartBanner.textContent = text;
+        restartBanner.classList.add("visible");
+        restartBanner.classList.toggle("error", isError);
+      }
+
+      async function triggerRestart() {
+        restartError = null;
+        restartInProgress = true;
+        restartServerDown = false;
+        renderRestartBanner();
+        try {
+          const res = await fetch("/api/restart", { method: "POST" });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            restartInProgress = false;
+            restartError = data.error || "HTTP " + res.status;
+            renderRestartBanner();
+          }
+        } catch (e) {
+          restartServerDown = true;
+          renderRestartBanner();
+        }
+      }
+
       async function loadConfig() {
         try {
           const res = await fetch("/api/config", { cache: "no-store" });
           if (!res.ok) return;
           const data = await res.json();
           showThinkingTimer = Boolean(data.thinking_timer_web);
+          if (data.model && data.model !== modelSelect.value) {
+            await loadModel();
+          }
+          serverRestartRequired = Boolean(data.restart_required);
+          serverRestartReasons = Array.isArray(data.restart_reasons) ? data.restart_reasons : [];
+          serverRestarting = Boolean(data.restarting);
+          restartError = data.restart_error || null;
+          if (restartError) {
+            restartInProgress = false;
+          }
+          if (restartInProgress && !serverRestarting && !restartError) {
+            if (restartServerDown) {
+              restartInProgress = false;
+              restartServerDown = false;
+              await loadModel();
+            } else if (!serverRestartRequired) {
+              restartInProgress = false;
+              await loadModel();
+            }
+          }
+          if (restartInProgress && serverRestarting) {
+            restartServerDown = false;
+          }
           if (getActiveChatActivityState() === "thinking") {
             addLoadingMessage();
           }
+          renderRestartBanner();
         } catch (e) {
+          if (restartInProgress) {
+            restartServerDown = true;
+            renderRestartBanner();
+            return;
+          }
           console.error("Failed to load config:", e);
         }
       }
@@ -1919,6 +2027,7 @@
       loadConfig();
       connectChatEvents();
       loadModel();
+      setInterval(loadConfig, 2000);
       messageInput.focus();
     </script>
   </body>

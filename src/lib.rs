@@ -4,12 +4,16 @@ use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::env;
+use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 use tokio::sync::broadcast;
 
 pub mod tools;
@@ -205,10 +209,12 @@ pub fn remember_model(pool: &DbPool, model: &str) -> Result<(), String> {
     set_setting(pool, SELECTED_MODEL_KEY, model.trim())
 }
 
+pub fn stored_selected_model(pool: &DbPool) -> Option<String> {
+    get_setting(pool, SELECTED_MODEL_KEY).filter(|model| !model.trim().is_empty())
+}
+
 pub fn resolve_model_with_store(pool: &DbPool) -> String {
-    get_setting(pool, SELECTED_MODEL_KEY)
-        .filter(|model| !model.trim().is_empty())
-        .unwrap_or_else(resolve_model)
+    stored_selected_model(pool).unwrap_or_else(resolve_model)
 }
 
 pub fn ollama_url() -> String {
@@ -219,6 +225,247 @@ pub fn server_port() -> u16 {
     setting_from_env_or_config("PORT", "port", "8080")
         .parse::<u16>()
         .unwrap_or(8080)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RestartStatus {
+    pub required: bool,
+    pub reasons: Vec<String>,
+}
+
+fn file_hash(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), modified))
+}
+
+fn watched_source_snapshot() -> Vec<(String, u64)> {
+    let root = project_root();
+    let mut paths = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
+    if let Ok(entries) = std::fs::read_dir(root.join("src")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                paths.push(path);
+            }
+        }
+    }
+    let mut snapshot: Vec<(String, u64)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let hash = file_hash(&path)?;
+            let name = path.strip_prefix(&root).ok()?.to_string_lossy().to_string();
+            Some((name, hash))
+        })
+        .collect();
+    snapshot.sort_by(|a, b| a.0.cmp(&b.0));
+    snapshot
+}
+
+#[derive(Clone)]
+pub struct ChangeMonitor {
+    initial_sources: Vec<(String, u64)>,
+    binary_path: Option<PathBuf>,
+    initial_binary: Option<(u64, u128)>,
+    initial_port: u16,
+    initial_database_url: String,
+}
+
+impl Default for ChangeMonitor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChangeMonitor {
+    pub fn new() -> Self {
+        let binary_path = env::current_exe().ok();
+        let initial_binary = binary_path.as_deref().and_then(file_stamp);
+        Self {
+            initial_sources: watched_source_snapshot(),
+            binary_path,
+            initial_binary,
+            initial_port: server_port(),
+            initial_database_url: database_url(),
+        }
+    }
+
+    pub fn check(&self) -> RestartStatus {
+        let mut reasons = Vec::new();
+        let current_sources = watched_source_snapshot();
+        if current_sources != self.initial_sources {
+            let mut changed = Vec::new();
+            for (name, hash) in &self.initial_sources {
+                if !current_sources
+                    .iter()
+                    .any(|(current_name, current_hash)| current_name == name && current_hash == hash)
+                {
+                    changed.push(name.clone());
+                }
+            }
+            for (name, hash) in &current_sources {
+                if !self
+                    .initial_sources
+                    .iter()
+                    .any(|(initial_name, initial_hash)| initial_name == name && initial_hash == hash)
+                {
+                    changed.push(name.clone());
+                }
+            }
+            changed.sort();
+            changed.dedup();
+            reasons.push(format!("source changed: {}", changed.join(", ")));
+        }
+        if let Some(path) = &self.binary_path
+            && file_stamp(path) != self.initial_binary
+        {
+            reasons.push("binary rebuilt on disk".to_string());
+        }
+        let port = server_port();
+        if port != self.initial_port {
+            reasons.push(format!("port changed ({} -> {})", self.initial_port, port));
+        }
+        if database_url() != self.initial_database_url {
+            reasons.push("database_url changed".to_string());
+        }
+        RestartStatus {
+            required: !reasons.is_empty(),
+            reasons,
+        }
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn detect_systemd_unit() -> Option<String> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    for line in cgroup.lines() {
+        let Some(path) = line.rsplit(':').next() else {
+            continue;
+        };
+        let Some(unit) = path.rsplit('/').next() else {
+            continue;
+        };
+        if unit.ends_with(".service") && !unit.starts_with("user@") {
+            return Some(unit.to_string());
+        }
+    }
+    None
+}
+
+fn restart_self_delayed() -> ! {
+    let exe = match env::current_exe() {
+        Ok(path) => path.to_string_lossy().to_string(),
+        Err(e) => {
+            eprintln!("Cannot determine executable path for restart: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut command = format!("sleep 1; exec {}", shell_quote(&exe));
+    for arg in env::args().skip(1) {
+        command.push(' ');
+        command.push_str(&shell_quote(&arg));
+    }
+    match Command::new("sh")
+        .arg("-c")
+        .arg(&command)
+        .stdin(Stdio::null())
+        .spawn()
+    {
+        Ok(_) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("Failed to spawn replacement process: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+pub fn restart_web_process() {
+    if let Some(unit) = detect_systemd_unit() {
+        match Command::new("systemctl")
+            .args(["--user", "restart", "--no-block", &unit])
+            .status()
+        {
+            Ok(status) if status.success() => return,
+            Ok(status) => eprintln!("systemctl restart failed with status {status}"),
+            Err(e) => eprintln!("systemctl restart failed: {e}"),
+        }
+    }
+    restart_self_delayed();
+}
+
+pub fn rebuild_release() -> Result<(), String> {
+    let root = project_root();
+    if !root.join("Cargo.toml").is_file() {
+        return Ok(());
+    }
+    let cargo = env_nonempty("CARGO")
+        .or_else(|| {
+            env::var("HOME")
+                .ok()
+                .map(|home| PathBuf::from(home).join(".cargo/bin/cargo"))
+                .filter(|path| path.is_file())
+                .map(|path| path.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "cargo".to_string());
+    let output = Command::new(&cargo)
+        .args(["build", "--release"])
+        .current_dir(&root)
+        .env("CARGO_TERM_COLOR", "never")
+        .output()
+        .map_err(|e| format!("Failed to run cargo build: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let text = format!("{stderr}\n{stdout}");
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(2000)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    Err(format!("cargo build --release failed: {}", tail.trim()))
+}
+
+pub fn request_web_restart(port: u16) -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let request = format!(
+        "POST /api/restart HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    stream
+        .read(&mut buf)
+        .map(|bytes| bytes >= 12 && buf.starts_with(b"HTTP/1.1 2"))
+        .unwrap_or(false)
 }
 
 pub fn socket_path() -> PathBuf {
@@ -800,8 +1047,7 @@ pub async fn model_supports_vision(ollama_url: &str, model: &str) -> bool {
     supports
 }
 
-pub fn get_coding_system_prompt() -> String {
-    "You are pj, a pragmatic coding agent working directly in the user's filesystem. \
+const DEFAULT_CODING_SYSTEM_PROMPT: &str = "You are pj, a pragmatic coding agent working directly in the user's filesystem. \
     You get real work done with tools instead of describing what could be done.\n\n\
     Working rules:\n\
     - Read before you edit: inspect relevant files with read_file/grep/glob so edits match reality.\n\
@@ -811,8 +1057,22 @@ pub fn get_coding_system_prompt() -> String {
     - If a project directory is specified below, create and modify files there. If none is set and it is unclear where a new file belongs, briefly ask the user where to put it before creating anything.\n\
     - If the user asks you to give them a command, an example, or an explanation rather than asking you to do it, answer with the command or text directly and do not call tools.\n\
     - Keep prose short: report what you did, what changed, and anything the user must decide. No filler.\n\
-    If you cannot use tools for something, say so plainly."
-        .to_string()
+    If you cannot use tools for something, say so plainly.";
+
+pub fn project_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+pub fn coding_system_prompt_path() -> PathBuf {
+    project_root().join("prompts").join("coding_system_prompt.txt")
+}
+
+pub fn get_coding_system_prompt() -> String {
+    std::fs::read_to_string(coding_system_prompt_path())
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| DEFAULT_CODING_SYSTEM_PROMPT.to_string())
 }
 
 fn chat_system_prompt(workdir: Option<&str>) -> String {
