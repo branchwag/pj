@@ -809,6 +809,7 @@ pub fn get_coding_system_prompt() -> String {
     - After code changes, verify with run_command (build/test) when it makes sense.\n\
     - Chain multiple tool calls autonomously to finish the task; execution is already gated by the UI, so never ask the user for permission between steps.\n\
     - If a project directory is specified below, create and modify files there. If none is set and it is unclear where a new file belongs, briefly ask the user where to put it before creating anything.\n\
+    - If the user asks you to give them a command, an example, or an explanation rather than asking you to do it, answer with the command or text directly and do not call tools.\n\
     - Keep prose short: report what you did, what changed, and anything the user must decide. No filler.\n\
     If you cannot use tools for something, say so plainly."
         .to_string()
