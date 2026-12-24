@@ -17,47 +17,59 @@ A local-first Rust coding agent. The web UI and the CLI (fullscreen TUI or plain
    ollama pull gpt-oss:120b-cloud
    ```
 
-3. **Set environment variables** (all optional):
-   ```bash
-   export OLLAMA_URL=http://localhost:11434
-   export MODEL_PRESET=balanced   # speed | balanced (default) | quality | local-*
-   export PORT=8080
+3. **Configure** (optional):
+   `pj.config.json` in the project root holds all settings, so no shell profile
+   or environment setup is required:
+   ```json
+   {
+     "thinking_timer": "both",
+     "ollama_url": "http://localhost:11434",
+     "database_url": "/path/to/pj/data/chat.db",
+     "model_preset": "balanced",
+     "model_name": "qwen2.5:3b",
+     "port": 8080
+   }
    ```
-   Or override the model directly:
-   ```bash
-   export MODEL_NAME=gemma2:9b
-   ```
+   Omit any key to use its default. The checked-in file sets
+   `"model_name": "qwen2.5:3b"`; remove it to use the `balanced` preset instead.
 
-4. **Run the application**:
+4. **Install and run**:
    ```bash
-   cargo run --release
+   cargo install --path .
    ```
+   This installs `pj` and `pj-web` into Cargo's bin directory (already on
+   `PATH` for rustup installations), so both commands work from anywhere
+   without adding aliases to `~/.bashrc`. You can also run from the repo with
+   `cargo run --release --bin pj-web` and `cargo run --release --bin pj`.
 
 5. **Access the app**:
    Open your browser to [http://localhost:8080](http://localhost:8080)
 
 ## Configuration
 
-Optional settings live in `pj.config.json` in the project root (override the path with the `PJ_CONFIG` environment variable). The default file is:
+`pj.config.json` in the project root controls the app (override the path with the
+`PJ_CONFIG` environment variable). Every setting is optional; environment
+variables with the same uppercase name still work and take precedence, which
+keeps headless/CI overrides possible without requiring shell configuration.
 
-```json
-{
-  "thinking_timer": "both"
-}
-```
+- `thinking_timer` — live seconds counter next to “Thinking...”:
+  - `"web"` — Web UI only
+  - `"terminal"` — terminal app only (TUI, plain mode, and one-shot)
+  - `"both"` — Web UI and terminal app (default)
+  - `"off"` — hide the timer
+- `ollama_url` — Ollama base URL (default `http://localhost:11434`)
+- `database_url` — SQLite database path (default `<project>/data/chat.db`)
+- `model_name` — exact model to use; takes precedence over `model_preset`
+- `model_preset` — `speed`, `balanced` (default), `quality`, or `local-*`
+- `port` — web server port (default `8080`)
 
-`thinking_timer` controls the live seconds counter shown next to “Thinking...”:
-
-- `"web"` — Web UI only
-- `"terminal"` — terminal app only (TUI, plain mode, and one-shot)
-- `"both"` — Web UI and terminal app (default)
-- `"off"` — hide the timer
-
-Restart the terminal app or refresh the web page after editing the config file.
+Restart the terminal app or server after editing startup settings; refresh the
+web page after changing `thinking_timer`.
 
 ## Model Presets
 
-pj supports model presets for easy speed/quality tuning. Set `MODEL_PRESET` to choose one:
+pj supports model presets for easy speed/quality tuning. Set `model_preset` in
+`pj.config.json` (or the `MODEL_PRESET` environment variable):
 
 | Preset           | Model              | Notes                                              |
 |------------------|--------------------|----------------------------------------------------|
@@ -70,7 +82,7 @@ pj supports model presets for easy speed/quality tuning. Set `MODEL_PRESET` to c
 
 Cloud models run through your local Ollama (it proxies to ollama.com; run `ollama signin` once). The free tier covers the three cloud presets above.
 
-`MODEL_NAME` always takes precedence over `MODEL_PRESET` if both are set. A model picked from the UI or CLI (`/model`) is remembered in the database and is used again on the next startup, taking precedence over both.
+`model_name` always takes precedence over `model_preset` if both are set. A model picked from the UI or CLI (`/model`) is remembered in the database and is used again on the next startup, taking precedence over both. Environment variables (`MODEL_NAME`, `MODEL_PRESET`, `OLLAMA_URL`, `DATABASE_URL`, `PORT`) override the matching `pj.config.json` value when set.
 
 ## CLI Tool
 
@@ -80,27 +92,26 @@ Each chat has a project directory, defaulting to `/tmp` (you can change it from 
 
 In plain mode, **/model** lists the available Ollama models and **/model NAME** switches to one for the rest of the session.
 
+Install the CLI and web server with `cargo install --path .` to run `pj` and
+`pj-web` from anywhere; no `~/.bashrc` alias or environment variables are
+needed. If you prefer running directly from the checkout, use
+`./target/release/pj` after `cargo build --release`.
+
 ```bash
 # One-shot: ask a question and get a response
-./target/release/pj "What is the capital of France?"
+pj "What is the capital of France?"
 
 # Default interactive mode
-./target/release/pj
+pj
 
 # Plain terminal mode
-./target/release/pj --plain
+pj --plain
 
 # Force fullscreen TUI mode
-./target/release/pj --tui
+pj --tui
 ```
 
-To use `pj` from anywhere, add this alias to your `~/.bashrc` (make sure `DATABASE_URL` points to the project's database so the CLI and web app share the same data):
-
-```bash
-alias pj='DATABASE_URL=/path/to/pj/data/chat.db /path/to/pj/target/release/pj'
-```
-
-The CLI shares the same SQLite database as the web app, so conversations are synced between both interfaces. If `DATABASE_URL` is not set, both binaries now default to the project database at `/home/whiterabbit/CodingStuff/area51/aiMagic/personalJesus/data/chat.db` instead of using a cwd-relative path.
+The CLI shares the same SQLite database as the web app, so conversations are synced between both interfaces. By default both binaries use the project database at `data/chat.db` (overridable in `pj.config.json` or via `DATABASE_URL`), so they stay in sync without any shell setup.
 
 ## Unicode and CJK Text
 

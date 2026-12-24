@@ -63,12 +63,39 @@ pub fn config_path() -> PathBuf {
     }
 }
 
+fn read_config() -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn config_string(key: &str) -> Option<String> {
+    let config = read_config()?;
+    match config.get(key)? {
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        }
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn setting_from_env_or_config(env_key: &str, config_key: &str, default: &str) -> String {
+    env_nonempty(env_key)
+        .or_else(|| config_string(config_key))
+        .unwrap_or_else(|| default.to_string())
+}
+
 pub fn thinking_timer_mode() -> ThinkingTimerMode {
     let default = ThinkingTimerMode::Both;
-    let Ok(text) = std::fs::read_to_string(config_path()) else {
-        return default;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Some(value) = read_config() else {
         return default;
     };
     value
@@ -97,7 +124,7 @@ pub fn default_database_url() -> String {
 }
 
 pub fn database_url() -> String {
-    env::var("DATABASE_URL").unwrap_or_else(|_| default_database_url())
+    setting_from_env_or_config("DATABASE_URL", "database_url", &default_database_url())
 }
 
 fn model_presets() -> &'static [(&'static str, &'static str, &'static str)] {
@@ -123,18 +150,28 @@ fn model_presets() -> &'static [(&'static str, &'static str, &'static str)] {
     ]
 }
 
-pub fn resolve_model() -> String {
-    if let Ok(name) = env::var("MODEL_NAME") {
-        return name;
-    }
-    let preset = get_env_or("MODEL_PRESET", "balanced");
+fn model_for_preset(preset: &str) -> String {
     for (key, model, _) in model_presets() {
         if *key == preset {
             return model.to_string();
         }
     }
-    eprintln!("Unknown MODEL_PRESET '{preset}', using balanced default");
+    eprintln!("Unknown model preset '{preset}', using balanced default");
     "gpt-oss:120b-cloud".to_string()
+}
+
+pub fn resolve_model() -> String {
+    if let Some(name) = env_nonempty("MODEL_NAME") {
+        return name;
+    }
+    if let Some(preset) = env_nonempty("MODEL_PRESET") {
+        return model_for_preset(&preset);
+    }
+    if let Some(name) = config_string("model_name") {
+        return name;
+    }
+    let preset = config_string("model_preset").unwrap_or_else(|| "balanced".to_string());
+    model_for_preset(&preset)
 }
 
 pub fn model_name() -> String {
@@ -175,7 +212,13 @@ pub fn resolve_model_with_store(pool: &DbPool) -> String {
 }
 
 pub fn ollama_url() -> String {
-    get_env_or("OLLAMA_URL", "http://localhost:11434")
+    setting_from_env_or_config("OLLAMA_URL", "ollama_url", "http://localhost:11434")
+}
+
+pub fn server_port() -> u16 {
+    setting_from_env_or_config("PORT", "port", "8080")
+        .parse::<u16>()
+        .unwrap_or(8080)
 }
 
 pub fn socket_path() -> PathBuf {
@@ -680,10 +723,6 @@ pub async fn query_ollama(
         }
     }
     Ok(full_response)
-}
-
-pub fn get_env_or(key: &str, default: &str) -> String {
-    env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
 // ── Ollama Chat API types (for tool-enabled chat) ──

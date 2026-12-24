@@ -534,7 +534,7 @@ async fn handle_config() -> Result<HttpResponse> {
 async fn main() -> std::io::Result<()> {
     env_logger::init_from_env(env_logger::Env::new().default_filter_or("info"));
 
-    let port = get_env_or("PORT", "8080").parse::<u16>().unwrap_or(8080);
+    let port = server_port();
     let database_url = database_url();
 
     let pool = create_pool(&database_url);

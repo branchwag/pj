@@ -80,12 +80,12 @@ Chats have an optional `workdir`. New chats default it to `/tmp`. When set, the 
 
 ### Config file
 
-`pj.config.json` in the project root (or the path in `PJ_CONFIG`) controls user settings shared by both binaries. Currently it holds `thinking_timer`, with values `off`, `web`, `terminal`, or `both` (default `both`). It enables the live seconds counter beside the “Thinking...” indicator in the web UI and/or terminal surfaces. The web UI reads it through `GET /api/config`.
+`pj.config.json` in the project root (or the path in `PJ_CONFIG`) controls user settings shared by both binaries: `thinking_timer`, `ollama_url`, `database_url`, `model_name`, `model_preset`, and `port`. Matching environment variables override config values. `thinking_timer` takes `off`, `web`, `terminal`, or `both` (default `both`) and enables the live seconds counter beside the “Thinking...” indicator in the web UI and/or terminal surfaces. The web UI reads it through `GET /api/config`.
 
 ### Ollama Integration
 
-- Base URL: `OLLAMA_URL` env var (default `http://localhost:11434`)
-- Model selection: `resolve_model()` in `lib.rs` checks `MODEL_NAME` first, then `MODEL_PRESET`. Presets: `speed` → `gpt-oss:20b-cloud`, `balanced` (default) → `gpt-oss:120b-cloud`, `quality` → `minimax-m3:cloud`, plus `local-*` presets (`local-speed|local-balanced|local-quality`) for offline qwen2.5 models. A model chosen in any surface is stored in the `settings` table and takes precedence on the next startup.
+- Base URL: `ollama_url` in `pj.config.json` (or `OLLAMA_URL` env var), default `http://localhost:11434`
+- Model selection: `resolve_model()` in `lib.rs` checks `MODEL_NAME`, then `MODEL_PRESET`, then `model_name`/`model_preset` in `pj.config.json`, then defaults to the `balanced` preset. Presets: `speed` → `gpt-oss:20b-cloud`, `balanced` → `gpt-oss:120b-cloud`, `quality` → `minimax-m3:cloud`, plus `local-*` presets (`local-speed|local-balanced|local-quality`) for offline qwen2.5 models. A model chosen in any surface is stored in the `settings` table and takes precedence on the next startup.
 - Cloud models use the same local Ollama endpoint (Ollama proxies to ollama.com; requires `ollama signin`). The free tier includes gpt-oss:20b/120b-cloud and minimax-m3:cloud; glm/deepseek/qwen3.5/kimi cloud variants require a subscription.
 - Web UI basic chat uses `/api/generate` (simple, streaming, no tools)
 - Web UI tool chat and CLI use `/api/chat` (non-streaming, with tools)
@@ -119,7 +119,7 @@ SQLite via r2d2 connection pool. Schema:
 - `messages` — id, chat_id, role, content, created_at, images, tool_calls (JSON for assistant messages that request tools), name (tool name on `role='tool'` rows)
 - `pending_tools` — chat_id (PK), tool_calls JSON; one unapproved batch per chat
 
-DB path: `DATABASE_URL` env var. If unset, both binaries default to the project database at `/home/whiterabbit/CodingStuff/area51/aiMagic/personalJesus/data/chat.db`.
+DB path: `database_url` in `pj.config.json` (or `DATABASE_URL` env var). If unset, both binaries default to the project database at `<project>/data/chat.db` (currently `/home/whiterabbit/CodingStuff/area51/aiMagic/personalJesus/data/chat.db`).
 
 ## Code Conventions
 
@@ -127,7 +127,7 @@ DB path: `DATABASE_URL` env var. If unset, both binaries default to the project 
 - Error handling: propagate with `map_err` and `format!`, never `unwrap()` in production paths (DB pool init is the exception)
 - Async: tokio runtime, `tokio::spawn` for background work
 - Serialization: serde + serde_json, `#[serde(skip_serializing_if)]` for optional fields
-- Environment config: `get_env_or(key, default)` pattern throughout
+- Configuration: `pj.config.json` with env-var overrides via `setting_from_env_or_config` pattern throughout
 - Frontend: vanilla JS in `static/`, no build step
 - Documentation hygiene: when code changes behavior, verify `AGENTS.md` and `README.md` still match the current code and update them in the same change when needed
 
