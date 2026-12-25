@@ -1,5 +1,8 @@
 use crossterm::ExecutableCommand;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -473,14 +476,35 @@ async fn report_outcome(
 fn init_terminal() -> io::Result<Terminal<impl ratatui::backend::Backend>> {
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
+    stdout().execute(EnableBracketedPaste)?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     Terminal::new(backend)
 }
 
 fn restore_terminal() -> io::Result<()> {
+    stdout().execute(DisableBracketedPaste)?;
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
     Ok(())
+}
+
+fn sanitize_pasted_text(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                result.push('\n');
+            }
+            '\n' | '\t' => result.push(ch),
+            c if c.is_control() => {}
+            c => result.push(c),
+        }
+    }
+    result
 }
 
 fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
@@ -1132,97 +1156,110 @@ fn run_tui(pool: DbPool, monitor: ChangeMonitor) -> io::Result<bool> {
             app.load_chats();
         }
 
-        if event::poll(std::time::Duration::from_millis(100))?
-            && let Event::Key(key) = event::read()?
-        {
-            if key.kind != KeyEventKind::Press {
-                continue;
+        if !event::poll(std::time::Duration::from_millis(100))? {
+            continue;
+        }
+        match event::read()? {
+            Event::Paste(text)
+                if matches!(app.focus, Focus::Input)
+                    && !app.model_picker_open
+                    && app.delete_confirm.is_none()
+                    && !show_help
+                    && !app.has_pending_confirmation_for_active_chat() =>
+            {
+                app.input.push_str(&sanitize_pasted_text(&text));
             }
-
-            if key.code == KeyCode::Char('~') {
-                app.chat_history_open = !app.chat_history_open;
-                if !app.chat_history_open && matches!(app.focus, Focus::Sidebar) {
-                    app.focus = Focus::Input;
+            Event::Key(key) => {
+                if key.kind != KeyEventKind::Press {
+                    continue;
                 }
-                continue;
-            }
 
-            if app.model_picker_open {
-                match key.code {
-                    KeyCode::Esc => app.model_picker_open = false,
-                    KeyCode::Enter => app.select_model(),
-                    KeyCode::Up => {
-                        app.model_index = app.model_index.saturating_sub(1);
+                if key.code == KeyCode::Char('~') {
+                    app.chat_history_open = !app.chat_history_open;
+                    if !app.chat_history_open && matches!(app.focus, Focus::Sidebar) {
+                        app.focus = Focus::Input;
                     }
-                    KeyCode::Down => {
-                        app.model_index = app
-                            .model_index
-                            .saturating_add(1)
-                            .min(app.model_options.len().saturating_sub(1));
+                    continue;
+                }
+
+                if app.model_picker_open {
+                    match key.code {
+                        KeyCode::Esc => app.model_picker_open = false,
+                        KeyCode::Enter => app.select_model(),
+                        KeyCode::Up => {
+                            app.model_index = app.model_index.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            app.model_index = app
+                                .model_index
+                                .saturating_add(1)
+                                .min(app.model_options.len().saturating_sub(1));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                if app.delete_confirm.is_some() {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete_chat(),
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                            app.delete_confirm = None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                if show_help {
+                    show_help = false;
+                    continue;
+                }
+
+                match key.code {
+                    KeyCode::Esc => {
+                        app.exit = true;
+                    }
+                    KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
+                        app.exit = true;
+                    }
+                    KeyCode::Char('?') if app.focus == Focus::Sidebar => {
+                        show_help = !show_help;
                     }
                     _ => {}
                 }
-                continue;
-            }
 
-            if app.delete_confirm.is_some() {
-                match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => app.confirm_delete_chat(),
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                        app.delete_confirm = None;
-                    }
-                    _ => {}
+                if show_help {
+                    continue;
                 }
-                continue;
-            }
 
-            if show_help {
-                show_help = false;
-                continue;
-            }
-
-            match key.code {
-                KeyCode::Esc => {
-                    app.exit = true;
-                }
-                KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
-                    app.exit = true;
-                }
-                KeyCode::Char('?') if app.focus == Focus::Sidebar => {
-                    show_help = !show_help;
-                }
-                _ => {}
-            }
-
-            if show_help {
-                continue;
-            }
-
-            if app.has_pending_confirmation_for_active_chat() {
-                match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        app.confirm_tool();
+                if app.has_pending_confirmation_for_active_chat() {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                            app.confirm_tool();
+                        }
+                        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                            app.deny_tool();
+                        }
+                        KeyCode::Up => {
+                            app.confirmation_scroll = app.confirmation_scroll.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            let max_scroll = app.confirmation_line_count().saturating_sub(1) as u16;
+                            app.confirmation_scroll =
+                                app.confirmation_scroll.saturating_add(1).min(max_scroll);
+                        }
+                        _ => {}
                     }
-                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                        app.deny_tool();
-                    }
-                    KeyCode::Up => {
-                        app.confirmation_scroll = app.confirmation_scroll.saturating_sub(1);
-                    }
-                    KeyCode::Down => {
-                        let max_scroll = app.confirmation_line_count().saturating_sub(1) as u16;
-                        app.confirmation_scroll =
-                            app.confirmation_scroll.saturating_add(1).min(max_scroll);
-                    }
-                    _ => {}
+                    continue;
                 }
-                continue;
-            }
 
-            match app.focus {
-                Focus::Sidebar => handle_sidebar_key(&mut app, key),
-                Focus::Input => handle_input_key(&mut app, key),
+                match app.focus {
+                    Focus::Sidebar => handle_sidebar_key(&mut app, key),
+                    Focus::Input => handle_input_key(&mut app, key),
+                }
             }
+            _ => {}
         }
     }
 
