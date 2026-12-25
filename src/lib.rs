@@ -1048,8 +1048,9 @@ pub async fn model_supports_vision(ollama_url: &str, model: &str) -> bool {
 }
 
 const DEFAULT_CODING_SYSTEM_PROMPT: &str = "You are pj, a pragmatic coding agent working directly in the user's filesystem. \
-    You get real work done with tools instead of describing what could be done.\n\n\
+    You get real work done with tools when a task involves files or commands, but answer directly when the user just wants discussion.\n\n\
     Working rules:\n\
+    - When the user pastes code directly into the conversation, treat it as already in your context. Review, explain, or fix it directly in your reply. Do not write it to a file or call tools on it unless the user asks you to edit a file on disk, run or test it, or the task genuinely requires filesystem access.\n\
     - Read before you edit: inspect relevant files with read_file/grep/glob so edits match reality.\n\
     - Prefer edit_file with a unique old_string for targeted changes; use write_file only for new files or full rewrites.\n\
     - After code changes, verify with run_command (build/test) when it makes sense.\n\
@@ -1078,9 +1079,11 @@ pub fn get_coding_system_prompt() -> String {
 fn chat_system_prompt(workdir: Option<&str>) -> String {
     let dir = workdir.unwrap_or(DEFAULT_WORKDIR);
     format!(
-        "{}\n\nProject directory for this conversation: {dir}. \
+        "{}\n\nWorking directory for tools: {dir}. \
          Relative tool paths are resolved against it and run_command runs there. \
-         Create and edit files there unless the user explicitly says otherwise. \
+         It is only the default location for file operations when needed; do not create \
+         or modify files there unless the user asks for changes to files or the task \
+         genuinely requires filesystem access. \
          You are not limited to it: when the user says important information lives \
          somewhere else, use absolute paths to read, search or run commands in that \
          other directory too.",

@@ -19,30 +19,131 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-fn strip_code_blocks(text: &str) -> String {
-    let mut result = String::new();
-    let mut pos = 0;
-    while pos < text.len() {
-        let remaining = &text[pos..];
-        if let Some(start) = remaining.find("```") {
-            result.push_str(&text[pos..pos + start]);
-            let content_start = pos + start + 3;
-            let rest = &text[content_start..];
-            let line_end = rest.find('\n').unwrap_or(rest.len());
-            let code_start = content_start + line_end + 1;
-            if let Some(end) = text[code_start..].find("```") {
-                result.push_str(&text[code_start..code_start + end]);
-                pos = code_start + end + 3;
+enum ContentBlock<'a> {
+    Text(Vec<&'a str>),
+    Code {
+        language: &'a str,
+        lines: Vec<&'a str>,
+    },
+}
+
+fn parse_content_blocks(text: &str) -> Vec<ContentBlock<'_>> {
+    let mut blocks = Vec::new();
+    let mut text_lines = Vec::new();
+    let mut code_lines = Vec::new();
+    let mut language = "";
+    let mut in_code = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if in_code {
+                blocks.push(ContentBlock::Code {
+                    language,
+                    lines: std::mem::take(&mut code_lines),
+                });
+                in_code = false;
+                language = "";
             } else {
-                result.push_str(&text[pos..]);
-                break;
+                if !text_lines.is_empty() {
+                    blocks.push(ContentBlock::Text(std::mem::take(&mut text_lines)));
+                }
+                language = rest.trim();
+                in_code = true;
             }
+            continue;
+        }
+        if in_code {
+            code_lines.push(line);
         } else {
-            result.push_str(&text[pos..]);
-            break;
+            text_lines.push(line);
         }
     }
-    result
+    if in_code {
+        blocks.push(ContentBlock::Code {
+            language,
+            lines: code_lines,
+        });
+    } else if !text_lines.is_empty() {
+        blocks.push(ContentBlock::Text(text_lines));
+    }
+    blocks
+}
+
+fn push_message_lines(lines: &mut Vec<Line<'static>>, content: &str) {
+    for block in parse_content_blocks(content) {
+        match block {
+            ContentBlock::Text(text_lines) => {
+                for line in text_lines {
+                    lines.push(Line::from(line.to_string()));
+                }
+            }
+            ContentBlock::Code {
+                language,
+                lines: code_lines,
+            } => {
+                let label = if language.is_empty() {
+                    "code".to_string()
+                } else {
+                    language.to_string()
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("  ┌─ {label}"),
+                    Style::default().fg(Color::DarkGray),
+                )));
+                for code_line in code_lines {
+                    if code_line.is_empty() {
+                        lines.push(Line::from(Span::styled(
+                            "  │",
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    } else {
+                        lines.push(Line::from(vec![
+                            Span::styled("  │ ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(code_line.to_string(), Style::default().fg(Color::LightCyan)),
+                        ]));
+                    }
+                }
+                lines.push(Line::from(Span::styled(
+                    "  └─",
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+        }
+    }
+}
+
+fn format_plain_message(text: &str) -> String {
+    let mut output = String::new();
+    for block in parse_content_blocks(text) {
+        match block {
+            ContentBlock::Text(text_lines) => {
+                for line in text_lines {
+                    output.push_str(line);
+                    output.push('\n');
+                }
+            }
+            ContentBlock::Code {
+                language,
+                lines: code_lines,
+            } => {
+                let label = if language.is_empty() {
+                    "code"
+                } else {
+                    language
+                };
+                output.push_str(&format!("  ┌─ {label}\n"));
+                for code_line in code_lines {
+                    if code_line.is_empty() {
+                        output.push_str("  │\n");
+                    } else {
+                        output.push_str(&format!("  │ {code_line}\n"));
+                    }
+                }
+                output.push_str("  └─\n");
+            }
+        }
+    }
+    output.trim_end_matches('\n').to_string()
 }
 
 fn truncate_display_width(text: &str, max_width: usize) -> String {
@@ -704,7 +805,7 @@ fn draw_main(frame: &mut Frame, area: Rect, app: &App) {
                         }
                     }
                     if !msg.content.is_empty() {
-                        lines.push(Line::from(strip_code_blocks(&msg.content)));
+                        push_message_lines(&mut lines, &msg.content);
                     }
                     lines.push(Line::from(""));
                 }
@@ -1382,7 +1483,7 @@ async fn run_cli_turn(pool: &DbPool, chat_id: i64, ollama_url: &str, model: &str
         match turn {
             Ok(TurnOutcome::Reply(text)) => {
                 if !text.trim().is_empty() {
-                    println!("{}", strip_code_blocks(&text));
+                    println!("{}", format_plain_message(&text));
                 }
                 return;
             }
